@@ -11,50 +11,47 @@ Cover art comes from the Steam cache on your PC and from the game's own icon. Th
 network only when you start a network action: ping, DNS query, trace route, MTU check, DNS set,
 IP renew or network reset.
 
+Every file in this project downloads nothing by itself. The one command below fetches the app
+text only when you type it, and runs it in memory.
+
 Run it from a folder with no install and no network:
 
 ```
 powershell -ExecutionPolicy Bypass -File .\PcOptimizer.ps1
 ```
 
-To add the `jpo` command with no network at all, put `PcOptimizer.ps1` and `install.ps1` in one
-folder and run:
+To add the `jpo` command from a copy of this folder, put `PcOptimizer.ps1` and `install.ps1` in
+one folder and run:
 
 ```
-powershell -ExecutionPolicy Bypass -File .\install.ps1 -Offline
+powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-`-Offline` refuses to run if `PcOptimizer.ps1` is not in the same folder, so it can never fetch
-the app. To remove an offline install, run the same `install.ps1 -Uninstall` from that folder.
-
-The only download in this project is the optional web command below. Skip it for a zero-download
-setup.
+The installer copies the files in that folder. It downloads nothing. To remove the command and
+the copy, run the same `install.ps1 -Uninstall` from that folder.
 
 ## One command
 
-The optional web command below downloads the installer and then the app from the public repository,
-installs it for your user, adds the `jpo` command, and opens the window. Use it only when you want
-that download.
+The command below fetches the app text when you run it and keeps it in memory. It installs
+nothing and adds no command. No file is written for the app. When you close the window, the app
+is gone.
 
 In PowerShell on Windows 10 or 11:
 
-```
-irm https://raw.githubusercontent.com/iipremiumbuildii-prog/jordans-pc-optimizer/refs/heads/main/install.ps1 | iex
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/iipremiumbuildii-prog/jordans-pc-optimizer/refs/heads/main/PcOptimizer.ps1)))
 ```
 
-If the app is already open, the command brings that window to the front. Running it again from the
-same folder does not start a second copy. The installer and the app are plain text; read either one
-in the repository before you run it.
+Windows asks for administrator rights. The app opens, and your terminal comes back. If you
+already opened PowerShell as administrator, the terminal stays busy until you close the window.
+Run the line again to open the latest version. If the app is already open, it comes to the front.
 
-The app changes Windows settings. It comes with no warranty. Use it at your own risk.
+The saved state (theme, window position, ticks and the game list) goes to
+`%LOCALAPPDATA%\JordansPCOptimizer`, so the next run remembers it. Remove that folder to forget
+everything. Nothing else is left behind.
 
-Run the same line again to update. If the app is open, the command brings it to the front and tells
-you when a new version is on disk; close it, then type `jpo`. Remove the command and the installed
-copy with:
-
-```
-iex "& { $(irm https://raw.githubusercontent.com/iipremiumbuildii-prog/jordans-pc-optimizer/refs/heads/main/install.ps1) } -Uninstall"
-```
+The command runs plain text. Read it in the repository before you run it. The app changes Windows
+settings. It comes with no warranty. Use it at your own risk.
 
 ## Start it
 
@@ -68,6 +65,7 @@ powershell -ExecutionPolicy Bypass -File PcOptimizer.ps1
 ```
 
 The app remembers its window size, position and last tab in `settings.json` next to the script.
+With the one command, the same file is in `%LOCALAPPDATA%\JordansPCOptimizer`.
 
 ### The short command
 
@@ -129,7 +127,8 @@ it. Ctrl+Enter applies the ticked changes. F5 rescans. Esc clears the search or 
 ## Games
 
 Games come from Steam libraries, Epic manifests, Roblox, Ubisoft and the Windows app list. The list
-is cached in `games.json` next to the script. At each launch the app checks the game folders and
+is cached in `games.json` next to the script, or in `%LOCALAPPDATA%\JordansPCOptimizer` for the
+one command. At each launch the app checks the game folders and
 the Windows app list, and adds a game you installed since the last launch, so you do not need to
 press anything. **Rescan games** does a full scan of every source, for a game installed somewhere
 else or after you remove one. Each game shows its Steam cover from the library cache. When only a wide header or a small icon exists, the
@@ -206,4 +205,5 @@ powershell -ExecutionPolicy Bypass -File PcOptimizer.ps1 -SmokeTest             
 powershell -ExecutionPolicy Bypass -File PcOptimizer.ps1 -NoElevate -SliderTest   # moves a game slider and checks the boxes
 powershell -ExecutionPolicy Bypass -File PcOptimizer.ps1 -NoElevate -SearchTest   # search narrows and empties correctly
 powershell -ExecutionPolicy Bypass -File PcOptimizer.ps1 -NoElevate -StartTab Games
+powershell -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((Get-Content -Raw .\PcOptimizer.ps1))) -NoElevate -SmokeTest"
 ```

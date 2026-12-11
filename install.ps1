@@ -1,17 +1,14 @@
 <#
     Installs Jordans PC Optimizer for the current user and adds the "jpo" command.
 
-    From the web:
-        irm https://raw.githubusercontent.com/iipremiumbuildii-prog/jordans-pc-optimizer/refs/heads/main/install.ps1 | iex
-
-    From a copy of this folder:
+    Keep PcOptimizer.ps1 in the same folder as this file, then run:
         powershell -ExecutionPolicy Bypass -File .\install.ps1
 
-    From a copy of this folder, with no network at all:
-        powershell -ExecutionPolicy Bypass -File .\install.ps1 -Offline
+    The installer copies the files in this folder. It downloads nothing.
+    The -Offline switch is kept for old commands; every install is offline now.
 
-    Undo, either way:
-        ... -Uninstall
+    Undo:
+        powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall
 
     The app goes to %LOCALAPPDATA%\Programs\JordansPCOptimizer.
     jpo.vbs goes to %LOCALAPPDATA%\Microsoft\WindowsApps, a per-user folder on PATH.
@@ -22,7 +19,6 @@ param([switch]$Uninstall, [switch]$Offline)
 
 & {
     $ErrorActionPreference = 'Stop'
-    $rawBase = 'https://raw.githubusercontent.com/iipremiumbuildii-prog/jordans-pc-optimizer/refs/heads/main'
     $installDir = Join-Path $env:LOCALAPPDATA 'Programs\JordansPCOptimizer'
     $shimDir = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps'
     $shim = Join-Path $shimDir 'jpo.vbs'
@@ -53,35 +49,23 @@ param([switch]$Uninstall, [switch]$Offline)
         return
     }
 
-    $localApp = $null
+    $app = $null
     if ($PSScriptRoot) {
         $candidate = Join-Path $PSScriptRoot 'PcOptimizer.ps1'
-        if (Test-Path -LiteralPath $candidate) { $localApp = $candidate }
+        if (Test-Path -LiteralPath $candidate) { $app = $candidate }
     }
-
-    if ($Offline -and -not $localApp) {
+    if (-not $app) {
         Write-Host ''
-        Write-Host 'Offline install needs PcOptimizer.ps1 in the same folder as install.ps1.'
-        Write-Host 'Copy both files into one folder, then run this command again.'
+        Write-Host 'This installer copies Jordans PC Optimizer from its own folder.'
+        Write-Host 'Put PcOptimizer.ps1 in the same folder as install.ps1, then run this command again.'
         Write-Host ''
         return
     }
 
-    $temp = Join-Path $env:TEMP ('jpo-' + [guid]::NewGuid().ToString('N'))
-    New-Item -ItemType Directory -Path $temp -Force | Out-Null
-    $app = $localApp
     $readme = $null
+    if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'README.md')) { $readme = Join-Path $PSScriptRoot 'README.md' }
 
     try {
-        if (-not $app) {
-            Write-Host 'Downloading Jordans PC Optimizer...'
-            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-            $app = Join-Path $temp 'PcOptimizer.ps1'
-            Invoke-WebRequest -Uri "$rawBase/PcOptimizer.ps1" -OutFile $app -UseBasicParsing
-        } elseif (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'README.md')) {
-            $readme = Join-Path $PSScriptRoot 'README.md'
-        }
-
         $installedApp = Join-Path $installDir 'PcOptimizer.ps1'
         $newHash = (Get-FileHash -LiteralPath $app).Hash
         $changed = $true
@@ -129,12 +113,9 @@ shell.Run cmd, 0, False
     } catch {
         Write-Host ''
         Write-Host ('Install failed: ' + $_.Exception.Message)
-        if ($Offline) { Write-Host 'Check the two files and the folder permissions, then try again.' }
-        else { Write-Host 'Check your connection and the address, then try again.' }
+        Write-Host 'Check the two files and the folder permissions, then try again.'
         Write-Host ''
         return
-    } finally {
-        if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Recurse -Force }
     }
 
     $onPath = ($env:PATH -split ';' | Where-Object { $_.TrimEnd('\') -ieq $shimDir.TrimEnd('\') }).Count -gt 0

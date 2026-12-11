@@ -13,8 +13,55 @@
 param([switch]$SelfTest, [switch]$SmokeTest, [switch]$NoElevate, [switch]$SliderTest, [switch]$SearchTest, [switch]$TakeOver, [string]$StartTab = 'All')
 
 $ErrorActionPreference = 'Stop'
+
+# The one-line launch runs this text in memory, with no script file. Keep the
+# source so the app can hand itself to an elevated or reopened window, and put
+# the saved state in a per-user folder for that case.
+$script:ScriptPath = $PSCommandPath
+$script:InMemory = -not $script:ScriptPath
+$script:TempRoot = [IO.Path]::GetFullPath($env:TEMP).TrimEnd('\')
+$script:TempRun = $false
+$script:AppText = $null
+$script:TempRunFile = $null
+$script:KeepTempFile = $false
+if ($script:InMemory) {
+    $definition = $MyInvocation.MyCommand.Definition
+    if ($definition -and $definition.Length -gt 1000 -and $definition.Contains('Jordans PC Optimizer')) { $script:AppText = $definition }
+} else {
+    $script:TempRun = ([IO.Path]::GetDirectoryName($script:ScriptPath) -eq $script:TempRoot) -and ([IO.Path]::GetFileName($script:ScriptPath) -like 'jpo-run-*.ps1')
+    if ($script:TempRun) { $script:TempRunFile = $script:ScriptPath }
+}
 $script:Root = $PSScriptRoot
-if (-not $script:Root) { $script:Root = (Get-Location).Path }
+if (-not $script:Root -or $script:TempRun) { $script:Root = Join-Path $env:LOCALAPPDATA 'JordansPCOptimizer' }
+if (-not (Test-Path -LiteralPath $script:Root)) { New-Item -ItemType Directory -Path $script:Root -Force | Out-Null }
+if ($script:InMemory -or $script:TempRun) {
+    # A window that was killed can leave its launch copy behind. Remove old ones.
+    try {
+        $stale = (Get-Date).AddDays(-1)
+        Get-ChildItem -LiteralPath $script:TempRoot -Filter 'jpo-run-*.ps1' -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.LastWriteTime -lt $stale } | Remove-Item -Force -ErrorAction SilentlyContinue
+    } catch { }
+}
+
+function Get-AppText {
+    if ($script:AppText) { return $script:AppText }
+    if ($script:ScriptPath) { return (Get-Content -LiteralPath $script:ScriptPath -Raw) }
+    return $null
+}
+
+function Get-RunFile {
+    # The admin prompt and the theme switch need a file to start. In memory mode
+    # write the exact running text to one temporary file, then delete it on close.
+    if ($script:ScriptPath) { return $script:ScriptPath }
+    if (-not $script:AppText) { return $null }
+    if (-not $script:TempRunFile) {
+        $file = Join-Path $script:TempRoot ('jpo-run-' + [guid]::NewGuid().ToString('N') + '.ps1')
+        [IO.File]::WriteAllText($file, $script:AppText, [Text.Encoding]::ASCII)
+        $script:TempRunFile = $file
+    }
+    return $script:TempRunFile
+}
+
 $script:LogDir = Join-Path $script:Root 'logs'
 if (-not (Test-Path -LiteralPath $script:LogDir)) { New-Item -ItemType Directory -Path $script:LogDir -Force | Out-Null }
 $script:LogPath = Join-Path $script:LogDir ('optimizer-{0}.log' -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
@@ -1512,9 +1559,13 @@ function Set-Theme {
         Save-Settings
         Update-Chrome
         try {
-            $relaunch = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', ('"{0}"' -f $PSCommandPath))
+            $runFile = Get-RunFile
+            if (-not $runFile) { throw 'The app text is not available.' }
+            $relaunch = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', ('"{0}"' -f $runFile))
             if (-not $isAdmin) { $relaunch += '-NoElevate' }
             $relaunch += '-TakeOver'
+            # The new window owns the temporary copy and removes it on close.
+            if ($runFile -eq $script:TempRunFile) { $script:KeepTempFile = $true }
             Start-Process -FilePath 'powershell.exe' -ArgumentList $relaunch | Out-Null
             $window.Close()
         } catch {
@@ -2134,7 +2185,7 @@ function Invoke-SelfTest {
     }
     # Check the app source, but leave out this test block so its own examples do not match.
     $pattern = '(?i)\b(?:irm|iwr|curl|wget|bitsadmin|certutil|Invoke-WebRequest|Invoke-RestMethod|Start-BitsTransfer|DownloadString|DownloadFile|WebClient|HttpClient|WebRequest|HttpWebRequest)\b'
-    $src = Get-Content -LiteralPath $PSCommandPath -Raw
+    $src = Get-AppText
     $selfStart = $src.IndexOf('# ---------------------------------------------------------------- self test')
     $bootStart = $src.LastIndexOf('# ---------------------------------------------------------------- boot')
     if ($selfStart -lt 0 -or $bootStart -le $selfStart) {
@@ -2165,6 +2216,21 @@ function Invoke-SelfTest {
             $fail++
         }
     }
+    if ($script:InMemory) {
+        # The one-line launch needs an exact temporary copy for the admin prompt.
+        $copy = Get-RunFile
+        if (-not $copy -or -not (Test-Path -LiteralPath $copy)) {
+            Write-Host 'FAIL: the app could not write its launch copy for the admin prompt' -ForegroundColor Red
+            $fail++
+        } elseif ((Get-Content -LiteralPath $copy -Raw) -ne $script:AppText) {
+            Write-Host 'FAIL: the launch copy does not match the running app text' -ForegroundColor Red
+            $fail++
+        } else {
+            Write-Host 'Launch copy: exact text written once for the admin prompt.'
+            Remove-Item -LiteralPath $copy -Force -ErrorAction SilentlyContinue
+            $script:TempRunFile = $null
+        }
+    }
     Write-Host ("Tweaks: {0} checked, {1} failure(s)." -f $script:Tweaks.Count, $fail) -ForegroundColor $(if ($fail) { 'Red' } else { 'Green' })
     return $fail
 }
@@ -2177,6 +2243,8 @@ Add-Type -AssemblyName System.Xaml
 
 if ($SelfTest) {
     $n = Invoke-SelfTest
+    $global:LASTEXITCODE = $n
+    if ($script:InMemory) { return }
     exit $n
 }
 
@@ -2228,19 +2296,30 @@ if (-not $SmokeTest -and -not $SliderTest -and -not $SearchTest) {
                     [Jordans.Focus]::SwitchToThisWindow($open.MainWindowHandle, $true)
                 }
             } catch { }
+            if ($script:InMemory) { return }
             exit 0
         }
         $script:FocusEvent = New-Object System.Threading.EventWaitHandle($false, [System.Threading.EventResetMode]::AutoReset, $focusName)
     }
 }
 if (-not $isAdmin -and -not $SmokeTest -and -not $NoElevate) {
+    $runFile = $null
     try {
-        $relaunch = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', ('"{0}"' -f $PSCommandPath))
+        $runFile = Get-RunFile
+        if (-not $runFile) { throw 'The app text is not available, so it cannot ask for administrator rights.' }
+        $relaunch = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', ('"{0}"' -f $runFile))
         if ($PSBoundParameters.ContainsKey('StartTab')) { $relaunch += @('-StartTab', $StartTab) }
         Start-Process -FilePath 'powershell.exe' -Verb RunAs -ArgumentList $relaunch | Out-Null
-        exit
+        $global:LASTEXITCODE = 0
+        if ($script:InMemory) { return }
+        exit 0
     } catch {
-        [System.Windows.MessageBox]::Show('Jordans PC Optimizer needs administrator rights, and the elevation prompt was refused.', 'Jordans PC Optimizer') | Out-Null
+        if ($script:TempRunFile -and -not $script:KeepTempFile) { Remove-Item -LiteralPath $script:TempRunFile -Force -ErrorAction SilentlyContinue }
+        $message = 'Jordans PC Optimizer needs administrator rights, and the elevation prompt was refused.'
+        if (-not $runFile) { $message = 'Jordans PC Optimizer needs administrator rights. Run the command again in a terminal opened as administrator.' }
+        [System.Windows.MessageBox]::Show($message, 'Jordans PC Optimizer') | Out-Null
+        $global:LASTEXITCODE = 1
+        if ($script:InMemory) { return }
         exit 1
     }
 }
@@ -4677,6 +4756,9 @@ $window.Add_Closing({
     Save-Settings
     $script:Closing = $true
     Write-Log 'Window closed.'
+    if ($script:TempRunFile -and -not $script:KeepTempFile -and (Test-Path -LiteralPath $script:TempRunFile)) {
+        Remove-Item -LiteralPath $script:TempRunFile -Force -ErrorAction SilentlyContinue
+    }
 })
 
 
@@ -4740,6 +4822,8 @@ if ($SearchTest) {
     if ($zeroCount -ge $hitCount) { Write-Host ("FAIL: a missing term still shows {0} items" -f $zeroCount); $fails++ }
     Write-Host ("SEARCH TEST all={0} dns={1} matches={2} none={3} fails={4}" -f $allCount, $hitCount, $matches, $zeroCount, $fails)
     $window.Close()
+    $global:LASTEXITCODE = $fails
+    if ($script:InMemory) { return }
     exit $fails
 }
 
@@ -4747,9 +4831,9 @@ if ($SliderTest) {
     Set-Nav 'Games'
     $fails = 0
     $g = $script:Games | Select-Object -First 1
-    if (-not $g) { Write-Host 'FAIL: no games found to test'; exit 1 }
+    if (-not $g) { Write-Host 'FAIL: no games found to test'; $global:LASTEXITCODE = 1; if ($script:InMemory) { return }; exit 1 }
     $sl = $script:GameSliders[$g.Id]
-    if (-not $sl) { Write-Host 'FAIL: no slider was built for the first game'; exit 1 }
+    if (-not $sl) { Write-Host 'FAIL: no slider was built for the first game'; $global:LASTEXITCODE = 1; if ($script:InMemory) { return }; exit 1 }
     $checks = $script:GameChecks[$g.Id]
 
     $sl.Value = 75
@@ -4793,6 +4877,8 @@ if ($SliderTest) {
 
     Write-Host ("SLIDER TEST game='{0}' ticked75={1} apply75='{2}' label75='{3}' fails={4}" -f $g.Name, $wantOn, $at75, $at75Label, $fails)
     $window.Close()
+    $global:LASTEXITCODE = $fails
+    if ($script:InMemory) { return }
     exit $fails
 }
 
@@ -4809,6 +4895,8 @@ if ($SmokeTest) {
     Set-Nav 'All'
     Write-Host ("SMOKE OK: {0} cards, {1} applied, {2} log lines, palette {3}, palette run {4}." -f $script:ListPanel.Children.Count, $appliedCount, ($script:LogBox.Text -split "`n").Count, $palCount, $palNav)
     $window.Close()
+    $global:LASTEXITCODE = 0
+    if ($script:InMemory) { return }
     exit 0
 }
 $script:Status.Text = 'Scan done. Tick the changes you want, then press Apply.'
