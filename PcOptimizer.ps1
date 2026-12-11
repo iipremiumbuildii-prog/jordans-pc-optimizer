@@ -617,7 +617,7 @@ $script:Tweaks = @(
     }
 
     New-Tweak -Id 'telemetry-tasks' -Name 'Disable the telemetry scheduled tasks' -Cat 'Privacy' -Risk 'Medium' -Desc 'Stops the background jobs under Application Experience that report usage to Microsoft.' -Detect {
-        $tasks = @(Get-ScheduledTask -TaskPath '\Microsoft\Windows\Application Experience\*' -ErrorAction SilentlyContinue)
+        $tasks = @(Get-AllTasks | Where-Object { $_.TaskPath -like '\Microsoft\Windows\Application Experience\*' })
         ($tasks.Count -gt 0) -and (@($tasks | Where-Object { $_.State -ne 'Disabled' }).Count -eq 0)
     } -Apply {
         foreach ($task in @(Get-ScheduledTask -TaskPath '\Microsoft\Windows\Application Experience\*' -ErrorAction SilentlyContinue)) {
@@ -896,7 +896,7 @@ $script:Tweaks = @(
     }
 
     New-Tweak -Id 'more-private-tasks' -Name 'Disable more reporting tasks' -Cat 'Privacy' -Risk 'Medium' -Desc 'Turns off the customer experience, disk diagnostic and error queue tasks.' -Detect {
-        $t = @(Get-ScheduledTask -TaskPath '\Microsoft\Windows\Customer Experience Improvement Program\*' -ErrorAction SilentlyContinue)
+        $t = @(Get-AllTasks | Where-Object { $_.TaskPath -like '\Microsoft\Windows\Customer Experience Improvement Program\*' })
         ($t.Count -gt 0) -and (@($t | Where-Object { $_.State -ne 'Disabled' }).Count -eq 0)
     } -Apply {
         foreach ($path in '\Microsoft\Windows\Customer Experience Improvement Program\*', '\Microsoft\Windows\DiskDiagnostic\*', '\Microsoft\Windows\Windows Error Reporting\QueueReporting') {
@@ -1116,6 +1116,7 @@ public class MemUtil {
 
 $script:Active = @($script:Tweaks)
 $script:Games = @()
+$script:GamesReady = $false
 $script:GameTweaks = @()
 $script:SteamRoot = $null
 $script:GameChecks = @{}
@@ -2292,8 +2293,14 @@ function Flash-Card {
     $timer.Start()
 }
 
+function Get-AllTasks {
+    if ($null -eq $script:AllTasks) { $script:AllTasks = @(Get-ScheduledTask -ErrorAction SilentlyContinue) }
+    return $script:AllTasks
+}
+
 function Reset-DetectCache {
     $script:DetectCache = @{}
+    $script:AllTasks = $null
     $script:MpExclusions = @()
     try { $script:MpExclusions = @((Get-MpPreference -ErrorAction Stop).ExclusionPath) } catch { }
     $script:QosPolicies = @()
@@ -2313,7 +2320,11 @@ function New-Card {
     param($t)
 
     $applied = $false
-    if ($t.Detect) { $applied = Get-AppliedState $t }
+    if ($t.Detect) {
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        $applied = Get-AppliedState $t
+        if ($sw.ElapsedMilliseconds -ge 50) { Write-Log ("Slow detect {0}: {1} ms" -f $t.Id, $sw.ElapsedMilliseconds) 'warn' }
+    }
     $script:Applied[$t.Id] = $applied
 
     $card = New-Object System.Windows.Controls.Border
@@ -2784,6 +2795,12 @@ function New-PingPanel {
 }
 
 function Show-List {
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    Show-List-Core
+    if ($sw.ElapsedMilliseconds -gt 250) { Write-Log ("List built in {0} ms" -f $sw.ElapsedMilliseconds) }
+}
+
+function Show-List-Core {
     $script:ListPanel.Children.Clear()
     $script:CardIndex = @{}
     if ($script:Filter -eq 'Games') { Show-Games; return }
@@ -2976,7 +2993,6 @@ function Invoke-LatencyTest {
     $rounds = 10
     $samples = @{}
     foreach ($t in $targets) { $samples[$t] = New-Object System.Collections.ArrayList }
-    $pinger = New-Object System.Net.NetworkInformation.Ping
 
     $script:PingResults.Children.Clear()
     [void](Add-ResultRow -Panel $script:PingResults -A 'TARGET' -B 'AVG' -C 'MIN' -D 'MAX' -E 'JITTER' -F 'LOSS' -Color '#5B6472' -Header)
@@ -2994,18 +3010,27 @@ function Invoke-LatencyTest {
         $script:Bar.Value = [math]::Round(100 * $r / $rounds)
         $script:Status.Text = "Pinging... round $r of $rounds"
         $jobs = @()
-        foreach ($t in $targets) {
-            try { $jobs += [pscustomobject]@{ Host = $t; Task = $pinger.SendPingAsync($t, 1000) } }
-            catch { [void]$samples[$t].Add(-1) }
+        $uiCtx = [System.Threading.SynchronizationContext]::Current
+        [System.Threading.SynchronizationContext]::SetSynchronizationContext($null)
+        try {
+            foreach ($t in $targets) {
+                $pg = New-Object System.Net.NetworkInformation.Ping
+                try { $jobs += [pscustomobject]@{ Host = $t; Pinger = $pg; Task = $pg.SendPingAsync($t, 1000) } }
+                catch { [void]$samples[$t].Add(-1) }
+            }
+        } finally {
+            [System.Threading.SynchronizationContext]::SetSynchronizationContext($uiCtx)
         }
+        try { [void][System.Threading.Tasks.Task]::WaitAll(@($jobs | ForEach-Object { $_.Task }), 1600) } catch { }
         foreach ($j in $jobs) {
             $ms = -1
             try {
-                if ($j.Task.Wait(1500)) {
+                if ($j.Task.IsCompleted -and -not $j.Task.IsFaulted) {
                     $reply = $j.Task.Result
                     if ($reply.Status -eq 'Success') { $ms = $reply.RoundtripTime }
                 }
             } catch { }
+            try { $j.Pinger.Dispose() } catch { }
             [void]$samples[$j.Host].Add($ms)
         }
 
@@ -3273,6 +3298,49 @@ function Find-GameExe {
     }
     if ($best) { return $best.FullName }
     return $null
+}
+
+$script:GamesPath = Join-Path $script:Root 'games.json'
+function Save-GameCache {
+    try {
+        $rows = @(foreach ($g in @($script:Games)) {
+            [pscustomobject]@{
+                Id = $g.Id; Name = $g.Name; Folder = $g.Folder; Exe = $g.Exe
+                ExeName = $g.ExeName; Launcher = $g.Launcher; AppId = $g.AppId
+            }
+        })
+        (ConvertTo-Json -InputObject $rows -Depth 3 -Compress) | Set-Content -LiteralPath $script:GamesPath -Encoding UTF8
+    } catch { }
+}
+
+function Load-GameCache {
+    if (-not (Test-Path -LiteralPath $script:GamesPath)) { return $false }
+    try {
+        $list = Get-Content -LiteralPath $script:GamesPath -Raw -ErrorAction Stop | ConvertFrom-Json
+        $list = @($list | Where-Object { $_.Id -and $_.Name -and $_.Folder -and (Test-Path -LiteralPath $_.Folder) } | ForEach-Object {
+            [pscustomobject]@{
+                Id = $_.Id; Name = $_.Name; Folder = $_.Folder; Exe = $_.Exe
+                ExeName = $_.ExeName; Launcher = $_.Launcher; AppId = $_.AppId
+            }
+        })
+        if ($list.Count -eq 0) { return $false }
+        $script:Games = $list
+        return $true
+    } catch { return $false }
+}
+
+function Initialize-Games {
+    if (Load-GameCache) {
+        Write-Log ("Games loaded from cache: {0}" -f $script:Games.Count)
+    } else {
+        $script:Games = @(Get-InstalledGames)
+        Save-GameCache
+        Write-Log ("Games found: {0} ({1})" -f $script:Games.Count, (($script:Games | ForEach-Object { $_.Name }) -join ', '))
+    }
+    Build-GameTweaks
+    Restore-SavedGameTicks
+    $script:GamesReady = $true
+    Write-Log ("Counts: base {0}, game {1}, active {2}, options per game {3}" -f $script:Tweaks.Count, $script:GameTweaks.Count, $script:Active.Count, $script:GameOptions.Count)
 }
 
 function Get-InstalledGames {
@@ -3699,6 +3767,7 @@ function Show-Games {
         DoEvents
         try {
             $script:Games = @(Get-InstalledGames)
+            Save-GameCache
             Build-GameTweaks
             Reset-DetectCache
             Write-Log ('Game scan found {0} game(s).' -f $script:Games.Count)
@@ -3734,6 +3803,7 @@ function Show-Games {
         $script:Games = @($script:Games) + [pscustomobject]@{
             Id = $id; Name = $name; Folder = $folder; Exe = $exe; ExeName = (Split-Path -Leaf $exe); Launcher = 'Added by you'
         }
+        Save-GameCache
         Build-GameTweaks
         Write-Log "Added game: $name"
         Update-Chrome
@@ -4097,17 +4167,26 @@ if ($SmokeTest -or $SliderTest) {
     $window.Add_ContentRendered({
         if ($script:GamesLoaded) { return }
         $script:GamesLoaded = $true
-        $script:Status.Text = 'Looking for installed games...'
-        DoEvents
-        try {
-            $script:Games = @(Get-InstalledGames)
-            Build-GameTweaks
-            Restore-SavedGameTicks
-            Write-Log ("Games found: {0} ({1})" -f $script:Games.Count, (($script:Games | ForEach-Object { $_.Name }) -join ', '))
-            Write-Log ("Counts: base {0}, game {1}, active {2}, options per game {3}" -f $script:Tweaks.Count, $script:GameTweaks.Count, $script:Active.Count, $script:GameOptions.Count)
-            if ($script:Filter -eq 'Games') { Show-Games }
-        } catch {
-            Write-Log ('Game scan failed: ' + $_.Exception.Message) 'error'
+        if (-not $script:ListBuilt) {
+            $script:ListBuilt = $true
+            $script:Status.Text = 'Reading this PC...'
+            DoEvents
+            Reset-DetectCache
+            if ($script:StartTab -eq 'Games' -and -not $script:GamesReady) {
+                try { Initialize-Games } catch { Write-Log ('Game scan failed: ' + $_.Exception.Message) 'error' }
+            }
+            Set-Nav $script:StartTab
+            Write-Log ("{0} tweaks ready. Log file: {1}" -f $script:Active.Count, $script:LogPath)
+        }
+        if (-not $script:GamesReady) {
+            $script:Status.Text = 'Looking for installed games...'
+            DoEvents
+            try {
+                Initialize-Games
+                if ($script:Filter -eq 'Games') { Show-Games }
+            } catch {
+                Write-Log ('Game scan failed: ' + $_.Exception.Message) 'error'
+            }
         }
         Update-Chrome
         $window.Dispatcher.BeginInvoke([Action]{ $script:Scroll.ScrollToTop() }, [System.Windows.Threading.DispatcherPriority]::Background) | Out-Null
@@ -4118,9 +4197,14 @@ if ($SmokeTest -or $SliderTest) {
 $savedTab = Get-Setting 'Tab' 'All'
 if (-not $PSBoundParameters.ContainsKey('StartTab') -and $savedTab) { $StartTab = $savedTab }
 if ($StartTab -notin 'All', 'System', 'Privacy', 'Network', 'Games', 'Ping', 'Visual', 'Registry', 'Maintenance') { $StartTab = 'All' }
-Reset-DetectCache
-Set-Nav $StartTab
-Write-Log ("{0} tweaks ready. Log file: {1}" -f $script:Active.Count, $script:LogPath)
+$script:StartTab = $StartTab
+if ($SmokeTest -or $SliderTest -or $SearchTest) {
+    Reset-DetectCache
+    Set-Nav $StartTab
+    Write-Log ("{0} tweaks ready. Log file: {1}" -f $script:Active.Count, $script:LogPath)
+} else {
+    $script:Status.Text = 'Reading this PC...'
+}
 
 if ($SearchTest) {
     Set-Nav 'All'

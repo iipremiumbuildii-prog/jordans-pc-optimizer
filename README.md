@@ -50,8 +50,8 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 
 The installer opens the app when it finishes. After that, `jpo` opens it again from any terminal.
 Both return your terminal at once. Windows shows the administrator prompt, then the app window. The
-scan takes about 7 seconds on this PC, so the window appears after that. `jpo -NoElevate` opens it
-without the prompt, for looking only.
+window opens first and shows **Reading this PC...** while it fills the list, which takes a few
+seconds on this PC. `jpo -NoElevate` opens it without the prompt, for looking only.
 
 If Windows Script Host is turned off on a managed PC, run `Start Jordans PC Optimizer.cmd` in the
 installed folder instead.
@@ -99,8 +99,10 @@ it. Ctrl+Enter applies the ticked changes. F5 rescans. Esc clears the search or 
 
 ## Games
 
-Games come from Steam libraries, Epic manifests, Roblox, Ubisoft and the Windows app list. Each one
-shows its Steam cover from the library cache. When only a wide header or a small icon exists, the
+Games come from Steam libraries, Epic manifests, Roblox, Ubisoft and the Windows app list. The list
+is cached in `games.json` next to the script, so a later launch skips the scan; **Rescan games**
+refreshes it after you install or remove a game. Each game shows its Steam cover from the library
+cache. When only a wide header or a small icon exists, the
 card fits it without stretching it. When there is no art, the card shows the first letter.
 
 The **speed level** slider ticks options as it moves. Labels: off, light, balanced, fast, max. The
