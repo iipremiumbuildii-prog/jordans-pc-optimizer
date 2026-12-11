@@ -144,6 +144,40 @@ function Remove-RegValue {
     try { Remove-ItemProperty -LiteralPath $Path -Name $Name -ErrorAction Stop } catch { }
 }
 
+function Test-DefenderTamper {
+    try { return [bool](Get-MpComputerStatus -ErrorAction Stop).IsTamperProtected } catch { return $null }
+}
+
+function Get-SampleConsent {
+    # The effective value is what Defender will do, so a policy that Windows blocked cannot look active.
+    try { return [int](Get-MpPreference -ErrorAction Stop).SubmitSamplesConsent } catch { }
+    $policy = Get-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender\Spynet' 'SubmitSamplesConsent'
+    if ($null -ne $policy) { return [int]$policy }
+    return Get-RegValue 'HKLM:\SOFTWARE\Microsoft\Windows Defender\Spynet' 'SubmitSamplesConsent'
+}
+
+function Set-SampleConsent {
+    param([int]$Value = 2, [switch]$Default)
+    if ((Test-DefenderTamper) -eq $true) {
+        throw 'Windows tamper protection blocks this change from an app. Open Windows Security, select Virus and threat protection, then Manage settings, and change Automatic sample submission there.'
+    }
+    $policy = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows Defender\Spynet'
+    $before = Get-RegValue $policy 'SubmitSamplesConsent'
+    if ($Default) { Remove-RegValue $policy 'SubmitSamplesConsent' } else { Set-RegValue $policy 'SubmitSamplesConsent' $Value }
+    for ($i = 0; $i -lt 6; $i++) {
+        $now = Get-SampleConsent
+        if ($null -ne $now) {
+            if ($Default -and [int]$now -ne 2) { return }
+            if (-not $Default -and [int]$now -eq $Value) { return }
+        }
+        Start-Sleep -Milliseconds 400
+    }
+    try {
+        if ($null -eq $before) { Remove-RegValue $policy 'SubmitSamplesConsent' } else { Set-RegValue $policy 'SubmitSamplesConsent' $before }
+    } catch { }
+    throw 'Windows did not keep the new sample setting. Change Automatic sample submission in Windows Security instead.'
+}
+
 function Set-Svc {
     param([string]$Name, [string]$StartupType, [switch]$Stop)
     $svc = Get-Service -Name $Name -ErrorAction SilentlyContinue
@@ -1230,12 +1264,13 @@ $script:Tweaks = @(
         foreach ($s in 'XblAuthManager', 'XblGameSave', 'XboxNetApiSvc', 'XboxGipSvc') { Set-Svc -Name $s -StartupType Manual }
     }
 
-    New-Tweak -Id 'defender-samples' -Name 'Stop sending file samples to Microsoft' -Cat 'Privacy' -Risk 'Low' -Desc 'Windows Defender still scans, but it stops uploading files it is unsure about.' -Detect {
-        (Get-RegValue 'HKLM:\SOFTWARE\Microsoft\Windows Defender\Spynet' 'SubmitSamplesConsent') -eq 2
+    New-Tweak -Id 'defender-samples' -Name 'Stop sending file samples to Microsoft' -Cat 'Privacy' -Risk 'Low' -Desc 'Windows Defender still scans, but it stops uploading files it is unsure about.' -Note 'Windows blocks app changes while tamper protection is on. Use the Automatic sample submission switch in Windows Security.' -Detect {
+        $v = Get-SampleConsent
+        ($null -ne $v) -and ([int]$v -eq 2)
     } -Apply {
-        Set-RegValue 'HKLM:\SOFTWARE\Microsoft\Windows Defender\Spynet' 'SubmitSamplesConsent' 2
+        Set-SampleConsent -Value 2
     } -Undo {
-        Set-RegValue 'HKLM:\SOFTWARE\Microsoft\Windows Defender\Spynet' 'SubmitSamplesConsent' 1
+        Set-SampleConsent -Default
     }
 
     New-Tweak -Id 'telemetry-tasks' -Name 'Disable the telemetry scheduled tasks' -Cat 'Privacy' -Risk 'Medium' -Desc 'Stops the background jobs under Application Experience that report usage to Microsoft.' -Detect {
@@ -2286,7 +2321,11 @@ $script:GameOptions = @(
         Id = 'av-exclude'; Name = 'Antivirus exclusion'; Level = 65; Risk = 'Medium'; Exp = $false
         Desc = 'Windows Defender stops scanning this game folder. Fewer stutters while the game loads files.'
         Detect = { param($g) $script:MpExclusions -contains $g.Folder }
-        Apply = { param($g) Add-MpPreference -ExclusionPath $g.Folder -ErrorAction Stop }
+        Apply = {
+            param($g)
+            if ((Test-DefenderTamper) -eq $true) { throw 'Windows tamper protection blocks new antivirus exclusions from apps. Add the folder in Windows Security, or turn tamper protection off, then try again.' }
+            Add-MpPreference -ExclusionPath $g.Folder -ErrorAction Stop
+        }
         Undo = { param($g) Remove-MpPreference -ExclusionPath $g.Folder -ErrorAction SilentlyContinue }
     }
     [pscustomobject]@{
@@ -4747,11 +4786,13 @@ function Invoke-Apply {
         }
     }
     $script:Bar.Value = 0
-    $script:Status.Text = "Applied $($items.Count) change(s)."
+    $fail = @($items | Where-Object { $script:State[$_.Id] }).Count
+    $script:Status.Text = if ($fail -eq 0) { "Applied $($items.Count) change(s)." } else { "Applied $($items.Count - $fail) of $($items.Count) change(s). $fail did not finish. See the log." }
     $script:Busy = $false
     Reset-DetectCache
     Show-List
-    Show-Toast ("Applied {0} change(s)." -f $items.Count)
+    if ($fail -eq 0) { Show-Toast ("Applied {0} change(s)." -f $items.Count) }
+    else { Show-Toast ("$fail change(s) did not finish. See the log.") 'warn' }
 }
 
 function Invoke-Undo {
