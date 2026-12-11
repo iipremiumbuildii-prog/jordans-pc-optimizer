@@ -71,14 +71,15 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall
 
 1. The app reads the PC and marks each change **Active** when it is already on.
 2. Tick what you want, or press **Select safe**. That button ticks every change without an
-   experimental tag. Game options stay off.
+   experimental tag. Game options stay off. **Clear ticks** turns every tick off again without
+   touching changes that are already applied.
 3. Press **Apply N changes**. A panel asks once. **Restore point before a batch** is on by default,
    so Windows saves a rollback point first.
 4. Press **Undo** to put Windows defaults back. It restores defaults, not your old custom values.
 
-Search filters every change from every tab. Ctrl+K opens the command palette: type a few letters,
-arrow to a result, Enter to run it or jump to it. Ctrl+Enter applies the ticked changes. F5 rescans.
-Esc clears the search or closes a layer.
+Search filters the change lists. The Ping lab stays on its tab, and the Games tab shows the games.
+Ctrl+K opens the command palette: type a few letters, arrow to a result, Enter to run it or jump to
+it. Ctrl+Enter applies the ticked changes. F5 rescans. Esc clears the search or closes a layer.
 
 ## Tabs
 
@@ -99,7 +100,8 @@ Esc clears the search or closes a layer.
 ## Games
 
 Games come from Steam libraries, Epic manifests, Roblox, Ubisoft and the Windows app list. Each one
-shows its Steam cover from the library cache, else the program icon, else the first letter.
+shows its Steam cover from the library cache. When only a wide header or a small icon exists, the
+card fits it without stretching it. When there is no art, the card shows the first letter.
 
 The **speed level** slider ticks options as it moves. Labels: off, light, balanced, fast, max. The
 nine options, lightest first:
@@ -119,7 +121,8 @@ These are Windows settings. The graphics options inside a game are not touched.
 ## Ping lab
 
 - **Run ping test**: ten pings to `1.1.1.1`, `8.8.8.8`, `9.9.9.9`, OpenDNS, Google and Steam, with
-  average, min, max, jitter, loss and a bar per ping. The best average shows as the large readout.
+  average, min, max, jitter, loss and a bar per ping. The rows update after every round, the progress
+  bar moves, and the best average so far shows as the large readout.
 - **Time four resolvers** measures DNS query time with fresh random names, then offers **Use fastest**.
 - **Set DNS** writes Cloudflare, Google, Quad9 or OpenDNS to every connected adapter, IPv4 and IPv6,
   and **Automatic** returns DNS to DHCP.
@@ -153,6 +156,7 @@ redraw every colour; your ticks and window position stay.
 - A restore point before a batch is on by default. If System Restore is off, the log says the point
   was skipped.
 - Select safe skips every experimental item and every game option.
+- Clear ticks only clears ticks. Applied changes stay on until Undo.
 - Only named, harmless services are touched. Defender, audio, network and Xbox sign-in are not
   changed by any bulk button.
 - No telemetry. The log is a plain text file in `logs`.

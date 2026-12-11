@@ -1252,13 +1252,22 @@ function Get-Setting {
     return $Default
 }
 
+# Keep the saved ticks in memory: the first tab switch saves settings again,
+# before the game scan has rebuilt the per-game rows.
+$script:SavedTickIds = @(Get-Setting 'Checked' @())
+
 function Save-Settings {
     try {
+        $tickedIds = @($script:Active | Where-Object { -not $_.OneShot -and $script:State[$_.Id] } | ForEach-Object { $_.Id })
+        foreach ($savedId in @($script:SavedTickIds)) {
+            if ($savedId -like 'game|*' -and $tickedIds -notcontains $savedId) { $tickedIds += $savedId }
+        }
         $data = [ordered]@{
             Theme = $script:Theme
             Tab = $script:Filter
             ReduceMotion = [bool]$script:ReduceMotion
-            Checked = @($script:Tweaks | Where-Object { $script:State[$_.Id] } | ForEach-Object { $_.Id })
+            RestorePoint = [bool]$window -and [bool]$window.FindName('RestoreChk') -and [bool]$window.FindName('RestoreChk').IsChecked
+            Checked = $tickedIds
         }
         if ($window -and $window.IsLoaded -and -not $script:Closing) {
             $r = $window.RestoreBounds
@@ -1299,7 +1308,10 @@ function Set-Theme {
         Save-Settings
         Update-Chrome
         try {
-            Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', ('"{0}"' -f $PSCommandPath), '-TakeOver') | Out-Null
+            $relaunch = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', ('"{0}"' -f $PSCommandPath))
+            if (-not $isAdmin) { $relaunch += '-NoElevate' }
+            $relaunch += '-TakeOver'
+            Start-Process -FilePath 'powershell.exe' -ArgumentList $relaunch | Out-Null
             $window.Close()
         } catch {
             Show-Toast 'Could not reopen. Start the app again by hand.' 'danger'
@@ -1508,7 +1520,7 @@ $script:Xaml = @'
       <Setter Property="Foreground" Value="{DynamicResource ink}"/>
       <Setter Property="BorderBrush" Value="{DynamicResource line}"/>
       <Setter Property="BorderThickness" Value="1"/>
-      <Setter Property="Padding" Value="9,6"/>
+      <Setter Property="Padding" Value="9,0"/>
       <Setter Property="FontSize" Value="13"/>
       <Setter Property="CaretBrush" Value="{DynamicResource accent}"/>
       <Setter Property="SelectionBrush" Value="{DynamicResource accent}"/>
@@ -1779,7 +1791,7 @@ $script:Xaml = @'
           <StackPanel>
             <Grid>
               <TextBox x:Name="SearchBox" Style="{StaticResource Search}" Height="32" ToolTip="Filter changes by name or description. Ctrl+K opens the command palette."/>
-              <TextBlock x:Name="SearchHint" Text="Search changes" IsHitTestVisible="False" Margin="11,0" VerticalAlignment="Center" Foreground="{DynamicResource ink3}" FontSize="13"/>
+              <TextBlock x:Name="SearchHint" Text="Search changes" IsHitTestVisible="False" Margin="10,0" VerticalAlignment="Center" Foreground="{DynamicResource ink3}" FontSize="13"/>
             </Grid>
             <StackPanel x:Name="NavPanel" Margin="0,14,0,0">
               <Button x:Name="NavAll" Tag="All" Style="{StaticResource Nav}"/>
@@ -1830,6 +1842,7 @@ $script:Xaml = @'
         <ProgressBar x:Name="Bar" Style="{StaticResource Bar}" Width="120" Height="3" Minimum="0" Maximum="100" Value="0" VerticalAlignment="Center" Margin="12,0,0,0"/>
       </StackPanel>
       <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+        <Button x:Name="BtnClear" Content="Clear ticks" Style="{StaticResource Flat}" Margin="0,0,6,0" IsEnabled="False" ToolTip="Unchecks every ticked change. Applied changes stay on until Undo."/>
         <Button x:Name="BtnSafe" Content="Select safe" Style="{StaticResource Flat}" Margin="0,0,6,0" ToolTip="Ticks every change that is not marked experimental. Game options stay off."/>
         <Button x:Name="BtnScan" Content="Rescan" Style="{StaticResource Flat}" Margin="0,0,6,0" ToolTip="Re-reads which changes are active on this PC. Shortcut: F5"/>
         <Button x:Name="BtnUndo" Content="Undo" Style="{StaticResource Flat}" Margin="0,0,10,0" ToolTip="Puts back the Windows defaults for changes marked APPLIED"/>
@@ -1855,7 +1868,7 @@ $script:Xaml = @'
         <StackPanel>
           <Grid Margin="12,10,12,4">
             <TextBox x:Name="PaletteInput" Style="{StaticResource Search}" FontSize="15" BorderThickness="0" Background="Transparent" Height="34"/>
-            <TextBlock x:Name="PaletteHint" Text="Type a change or an action" IsHitTestVisible="False" Margin="11,0" VerticalAlignment="Center" Foreground="{DynamicResource ink3}" FontSize="15"/>
+            <TextBlock x:Name="PaletteHint" Text="Type a change or an action" IsHitTestVisible="False" Margin="10,0" VerticalAlignment="Center" Foreground="{DynamicResource ink3}" FontSize="15"/>
           </Grid>
           <Border Height="1" Background="{DynamicResource line}"/>
           <ListBox x:Name="PaletteList" Background="Transparent" BorderThickness="0" MaxHeight="330" Margin="6,6,6,4" ItemContainerStyle="{StaticResource PaletteItem}"/>
@@ -1867,7 +1880,7 @@ $script:Xaml = @'
     <Border x:Name="ToastBar" Grid.RowSpan="3" VerticalAlignment="Bottom" HorizontalAlignment="Right" Margin="0,0,20,74" Background="{DynamicResource bg3}" BorderBrush="{DynamicResource line2}" BorderThickness="1" CornerRadius="4" Padding="14,8" Visibility="Collapsed">
       <StackPanel Orientation="Horizontal">
         <Ellipse x:Name="ToastDot" Width="6" Height="6" Fill="{DynamicResource ok}" VerticalAlignment="Center" Margin="0,0,9,0"/>
-        <TextBlock x:Name="ToastText" Text="" FontSize="12.5" Foreground="{DynamicResource ink}" VerticalAlignment="Center"/>
+        <TextBlock x:Name="ToastText" Text="" FontSize="12.5" Foreground="{DynamicResource ink}" VerticalAlignment="Center" MaxWidth="420" TextWrapping="Wrap"/>
       </StackPanel>
     </Border>
   </Grid>
@@ -1907,7 +1920,7 @@ function Invoke-SelfTest {
     Write-Host ('Game options: {0}' -f $script:GameOptions.Count)
     try {
         $w = [Windows.Markup.XamlReader]::Parse($script:Xaml)
-        foreach ($n in 'ListPanel', 'LogBox', 'StatusText', 'Bar', 'BtnApply', 'BtnUndo', 'BtnSafe', 'BtnScan', 'HeaderSub', 'HeaderInfo', 'NavPing', 'NavGames', 'NavVisual', 'NavRegistry', 'SearchBox', 'SearchHint', 'RestoreChk', 'ThemePanel', 'ThemePaper', 'BtnKeys', 'PaletteInput', 'PaletteHint', 'PaletteList', 'ToastBar', 'DialogOk', 'DialogCancel', 'AdminText', 'SideFoot') {
+        foreach ($n in 'ListPanel', 'LogBox', 'StatusText', 'Bar', 'BtnApply', 'BtnUndo', 'BtnSafe', 'BtnClear', 'BtnScan', 'HeaderSub', 'HeaderInfo', 'NavPing', 'NavGames', 'NavVisual', 'NavRegistry', 'SearchBox', 'SearchHint', 'RestoreChk', 'ThemePanel', 'ThemePaper', 'BtnKeys', 'PaletteInput', 'PaletteHint', 'PaletteList', 'ToastBar', 'DialogOk', 'DialogCancel', 'AdminText', 'SideFoot') {
             if (-not $w.FindName($n)) { Write-Host "FAIL: XAML element '$n' not found" -ForegroundColor Red; $fail++ }
         }
         $w.Close()
@@ -2030,6 +2043,7 @@ $script:Bar = $window.FindName('Bar')
 $script:BtnApply = $window.FindName('BtnApply')
 $script:BtnUndo = $window.FindName('BtnUndo')
 $script:BtnSafe = $window.FindName('BtnSafe')
+$script:BtnClear = $window.FindName('BtnClear')
 $script:BtnScan = $window.FindName('BtnScan')
 $script:SearchBox = $window.FindName('SearchBox')
 $script:SearchHint = $window.FindName('SearchHint')
@@ -2130,9 +2144,11 @@ if (Get-Setting 'Maximized' $false) { $window.WindowState = 'Maximized' }
 
 if (Get-Setting 'ReduceMotion' $false) { $script:ReduceMotion = $true }
 if (-not [System.Windows.SystemParameters]::ClientAreaAnimation) { $script:ReduceMotion = $true }
-foreach ($savedId in @(Get-Setting 'Checked' @())) {
+foreach ($savedId in $script:SavedTickIds) {
     if (@($script:Tweaks | Where-Object { $_.Id -eq $savedId }).Count -gt 0) { $script:State[$savedId] = $true }
 }
+$restoreChk = $window.FindName('RestoreChk')
+if ($restoreChk) { $restoreChk.IsChecked = [bool](Get-Setting 'RestorePoint' $true) }
 Update-Chrome
 
 # ---------------------------------------------------------------- ui pieces
@@ -2158,6 +2174,10 @@ function Update-SelectionCounter {
     $n = @($script:Active | Where-Object { -not $_.OneShot -and $script:State[$_.Id] -and -not $script:Applied[$_.Id] }).Count
     $script:BtnApply.Content = if ($n -eq 1) { 'Apply 1 change' } else { "Apply $n changes" }
     $script:BtnApply.IsEnabled = ($n -gt 0) -and (-not $script:Busy)
+    if ($script:BtnClear) {
+        $ticked = @($script:Active | Where-Object { -not $_.OneShot -and $script:State[$_.Id] }).Count
+        $script:BtnClear.IsEnabled = ($ticked -gt 0) -and (-not $script:Busy)
+    }
 }
 
 function New-RuleHeader {
@@ -2434,7 +2454,7 @@ function Get-ColorBrush {
 }
 
 function Add-ResultRow {
-    param($Panel, [string]$A, [string]$B, [string]$C, [string]$D, [string]$E, [string]$F, [string]$Color = 'ink', [switch]$Header)
+    param($Panel, [string]$A, [string]$B, [string]$C, [string]$D, [string]$E, [string]$F, [string]$Color = 'ink', [switch]$Header, [switch]$PassThru)
     $g = New-Object System.Windows.Controls.Grid
     $g.Margin = [System.Windows.Thickness]::new(0, 0, 0, 0)
     foreach ($w in 154, 84, 80, 80, 84, 78) {
@@ -2443,6 +2463,7 @@ function Add-ResultRow {
         [void]$g.ColumnDefinitions.Add($cd)
     }
     $vals = @($A, $B, $C, $D, $E, $F)
+    $tbs = @()
     for ($i = 0; $i -lt 6; $i++) {
         $tb = New-Object System.Windows.Controls.TextBlock
         $tb.Text = $vals[$i]
@@ -2455,8 +2476,10 @@ function Add-ResultRow {
         $tb.TextTrimming = 'CharacterEllipsis'
         [System.Windows.Controls.Grid]::SetColumn($tb, $i)
         [void]$g.Children.Add($tb)
+        $tbs += $tb
     }
     [void]$Panel.Children.Add($g)
+    if ($PassThru) { return $tbs }
 }
 
 function New-PingPanel {
@@ -2474,12 +2497,14 @@ function New-PingPanel {
     [void]$sp.Children.Add($h)
 
     $d = New-Object System.Windows.Controls.TextBlock
-    $d.Text = 'Ten pings to six targets. Jitter is the average gap between pings, so lower is smoother. No test has run yet in this session.'
+    $d.Text = 'Ten pings to six targets. Jitter is the average gap between pings, so lower is smoother.'
+    if (-not $script:PingRan) { $d.Text += ' No test has run yet in this session.' }
     $d.FontSize = 13
     $d.Foreground = Br 'ink3'
     $d.TextWrapping = 'Wrap'
     $d.Margin = [System.Windows.Thickness]::new(0, 4, 0, 0)
     [void]$sp.Children.Add($d)
+    $script:PingDesc = $d
 
     $hero = New-Object System.Windows.Controls.Grid
     $hero.Margin = [System.Windows.Thickness]::new(0, 14, 0, 2)
@@ -2513,6 +2538,7 @@ function New-PingPanel {
     [void]$hnum.Children.Add($line)
     [void]$hero.Children.Add($hnum)
     $script:PingBig = $big
+    $script:PingRan = [bool]$script:PingRan
 
     $meta = New-Object System.Windows.Controls.TextBlock
     $meta.Text = 'Run the test to fill this in.'
@@ -2534,11 +2560,12 @@ function New-PingPanel {
     $btn.HorizontalAlignment = 'Left'
     $btn.Margin = [System.Windows.Thickness]::new(0, 10, 0, 4)
     $btn.Add_Click({
+        param($s, $e)
         if ($script:Busy) { return }
         $script:Busy = $true
-        $btn.IsEnabled = $false
+        $s.IsEnabled = $false
         try { Invoke-LatencyTest } catch { Write-Log "Ping test failed: $($_.Exception.Message)" 'error' }
-        $btn.IsEnabled = $true
+        $s.IsEnabled = $true
         $script:Busy = $false
         $script:Status.Text = 'Ready.'
     })
@@ -2572,11 +2599,12 @@ function New-PingPanel {
     $btn2.Style = $window.FindResource('Flat')
     $btn2.Margin = [System.Windows.Thickness]::new(0, 0, 8, 0)
     $btn2.Add_Click({
+        param($s, $e)
         if ($script:Busy) { return }
         $script:Busy = $true
-        $btn2.IsEnabled = $false
+        $s.IsEnabled = $false
         try { Invoke-DnsBench } catch { Write-Log "DNS test failed: $($_.Exception.Message)" 'error' }
-        $btn2.IsEnabled = $true
+        $s.IsEnabled = $true
         $script:Busy = $false
         $script:Status.Text = 'Ready.'
     })
@@ -2761,6 +2789,7 @@ function Show-List {
     if ($script:Filter -eq 'Games') { Show-Games; return }
 
     if ($script:Search) {
+        if ($script:Filter -eq 'Ping') { [void]$script:ListPanel.Children.Add((New-PingPanel)) }
         $needle = $script:Search.ToLower()
         $pool = if ($script:Filter -eq 'All') { $script:Tweaks } else { @($script:Tweaks | Where-Object { $_.Cat -eq $script:Filter }) }
         $hits = @($pool | Where-Object { $_.Name.ToLower().Contains($needle) -or $_.Desc.ToLower().Contains($needle) })
@@ -2950,12 +2979,20 @@ function Invoke-LatencyTest {
     $pinger = New-Object System.Net.NetworkInformation.Ping
 
     $script:PingResults.Children.Clear()
-    Add-ResultRow -Panel $script:PingResults -A 'TARGET' -B 'AVG' -C 'MIN' -D 'MAX' -E 'JITTER' -F 'LOSS' -Color '#5B6472' -Header
+    [void](Add-ResultRow -Panel $script:PingResults -A 'TARGET' -B 'AVG' -C 'MIN' -D 'MAX' -E 'JITTER' -F 'LOSS' -Color '#5B6472' -Header)
+    $cells = @{}
+    foreach ($t in $targets) {
+        $cells[$t] = @(Add-ResultRow -Panel $script:PingResults -A $t -B '--' -C '--' -D '--' -E '--' -F '--' -Color '#5B6472' -PassThru)
+    }
+    if ($script:PingBig) { $script:PingBig.Text = '--' }
+    if ($script:PingMeta) { $script:PingMeta.Text = "0 of $rounds rounds   |   $($targets.Count) targets" }
     Write-Log "Ping test started: $rounds rounds to $($targets.Count) targets."
+    if ($script:PingDesc) { $script:PingDesc.Text = 'Ten pings to six targets. The rows fill in as each round finishes.' }
+    DoEvents
 
     for ($r = 1; $r -le $rounds; $r++) {
+        $script:Bar.Value = [math]::Round(100 * $r / $rounds)
         $script:Status.Text = "Pinging... round $r of $rounds"
-        Write-Log ("  round {0}/{1}" -f $r, $rounds)
         $jobs = @()
         foreach ($t in $targets) {
             try { $jobs += [pscustomobject]@{ Host = $t; Task = $pinger.SendPingAsync($t, 1000) } }
@@ -2971,13 +3008,42 @@ function Invoke-LatencyTest {
             } catch { }
             [void]$samples[$j.Host].Add($ms)
         }
+
+        $best = $null
+        $bestName = ''
+        foreach ($t in $targets) {
+            $ok = @($samples[$t] | Where-Object { $_ -ge 0 })
+            $row = $cells[$t]
+            $loss = [math]::Round(100 * ($r - $ok.Count) / $r, 1)
+            if ($ok.Count -eq 0) {
+                $row[1].Text = '--'; $row[2].Text = '--'; $row[3].Text = '--'; $row[4].Text = '--'; $row[5].Text = "$loss%"
+                continue
+            }
+            $avg = [math]::Round(($ok | Measure-Object -Average).Average, 1)
+            $min = ($ok | Measure-Object -Minimum).Minimum
+            $max = ($ok | Measure-Object -Maximum).Maximum
+            $jitter = 0
+            if ($ok.Count -gt 1) {
+                $diffs = @()
+                for ($i = 1; $i -lt $ok.Count; $i++) { $diffs += [math]::Abs($ok[$i] - $ok[$i - 1]) }
+                $jitter = [math]::Round(($diffs | Measure-Object -Average).Average, 1)
+            }
+            $row[1].Text = "$avg ms"; $row[2].Text = "$min ms"; $row[3].Text = "$max ms"; $row[4].Text = "$jitter ms"; $row[5].Text = "$loss%"
+            if ($null -eq $best -or $avg -lt $best) { $best = $avg; $bestName = $t }
+        }
+        if ($script:PingBig -and $null -ne $best) { $script:PingBig.Text = "$best" }
+        if ($script:PingMeta) {
+            $script:PingMeta.Text = if ($bestName) { "$bestName leads with $best ms   |   round $r of $rounds" } else { "Round $r of $rounds   |   no reply yet" }
+        }
         DoEvents
         Start-Sleep -Milliseconds 120
         DoEvents
     }
 
+    $script:PingRan = $true
+    $script:Bar.Value = 0
     $script:PingResults.Children.Clear()
-    Add-ResultRow -Panel $script:PingResults -A 'TARGET' -B 'AVG' -C 'MIN' -D 'MAX' -E 'JITTER' -F 'LOSS' -Color '#5B6472' -Header
+    [void](Add-ResultRow -Panel $script:PingResults -A 'TARGET' -B 'AVG' -C 'MIN' -D 'MAX' -E 'JITTER' -F 'LOSS' -Color '#5B6472' -Header)
 
     $bestAvg = $null
     $bestName = ''
@@ -2985,7 +3051,7 @@ function Invoke-LatencyTest {
         $ok = @($samples[$t] | Where-Object { $_ -ge 0 })
         $loss = [math]::Round(100 * ($rounds - $ok.Count) / $rounds, 1)
         if ($ok.Count -eq 0) {
-            Add-ResultRow -Panel $script:PingResults -A $t -B '-' -C '-' -D '-' -E '-' -F "$loss%" -Color '#F98A8A'
+            [void](Add-ResultRow -Panel $script:PingResults -A $t -B '-' -C '-' -D '-' -E '-' -F "$loss%" -Color '#F98A8A')
             continue
         }
         $avg = [math]::Round(($ok | Measure-Object -Average).Average, 1)
@@ -2998,10 +3064,11 @@ function Invoke-LatencyTest {
             $jitter = [math]::Round(($diffs | Measure-Object -Average).Average, 1)
         }
         $color = if ($avg -lt 40 -and $loss -eq 0) { '#6EE7A0' } elseif ($avg -lt 100) { '#F0C060' } else { '#F98A8A' }
-        Add-ResultRow -Panel $script:PingResults -A $t -B "$avg ms" -C "$min ms" -D "$max ms" -E "$jitter ms" -F "$loss%" -Color $color
+        [void](Add-ResultRow -Panel $script:PingResults -A $t -B "$avg ms" -C "$min ms" -D "$max ms" -E "$jitter ms" -F "$loss%" -Color $color)
         Add-SparkRow -Panel $script:PingResults -Samples $samples[$t]
         if ($null -eq $bestAvg -or $avg -lt $bestAvg) { $bestAvg = $avg; $bestName = $t }
         Write-Log ("  {0}: avg {1} ms, jitter {2} ms, loss {3}%" -f $t, $avg, $jitter, $loss)
+        DoEvents
     }
 
     if ($script:PingBig) {
@@ -3349,8 +3416,9 @@ function New-GameCard {
     [void]$outer.ColumnDefinitions.Add($oc1)
 
     $artBox = New-Object System.Windows.Controls.Border
-    $artBox.Width = 76
-    $artBox.Height = 101
+    $artBox.Width = 68
+    $artBox.Height = 102
+    $artBox.ClipToBounds = $true
     $artBox.CornerRadius = [System.Windows.CornerRadius]::new(3)
     $artBox.Background = Br 'bg0'
     $artBox.BorderBrush = Br 'line'
@@ -3362,9 +3430,32 @@ function New-GameCard {
     if ($art) {
         $img = New-Object System.Windows.Controls.Image
         $img.Source = $art
-        $img.Stretch = 'UniformToFill'
-        $img.ClipToBounds = $true
-        $artBox.Child = $img
+        [System.Windows.Media.RenderOptions]::SetBitmapScalingMode($img, [System.Windows.Media.BitmapScalingMode]::HighQuality)
+        $kind = if ($g.PSObject.Properties.Name -contains 'ArtKind') { $g.ArtKind } else { 'cover' }
+        if ($kind -eq 'icon') {
+            $img.Stretch = 'None'
+            $img.HorizontalAlignment = 'Center'
+            $img.VerticalAlignment = 'Center'
+            $tile = New-Object System.Windows.Controls.Grid
+            $mono = New-Object System.Windows.Controls.TextBlock
+            $mono.Text = $g.Name.Substring(0, 1).ToUpper()
+            $mono.FontFamily = New-Object System.Windows.Media.FontFamily $script:FDisplay
+            $mono.FontSize = 54
+            $mono.Foreground = Br 'line2'
+            $mono.HorizontalAlignment = 'Center'
+            $mono.VerticalAlignment = 'Center'
+            [void]$tile.Children.Add($mono)
+            [void]$tile.Children.Add($img)
+            $artBox.Child = $tile
+            $art = $null
+        } elseif ($kind -eq 'wide') {
+            $img.Stretch = 'Uniform'
+            $img.Margin = [System.Windows.Thickness]::new(2)
+        } else {
+            $img.Stretch = 'UniformToFill'
+            $img.ClipToBounds = $true
+        }
+        if ($art) { $artBox.Child = $img }
     } else {
         $letter = New-Object System.Windows.Controls.TextBlock
         $letter.Text = $g.Name.Substring(0, 1).ToUpper()
@@ -3536,14 +3627,20 @@ function Get-GameArt {
     param($g)
     if ($g.PSObject.Properties.Name -contains 'Art' -and $g.Art) { return $g.Art }
     $src = $null
+    $kind = 'cover'
     if ($g.AppId -and $script:SteamRoot) {
         $base = Join-Path $script:SteamRoot ('appcache\librarycache\' + $g.AppId)
         foreach ($n in 'library_600x900.jpg', 'library_600x900_2x.jpg', 'header.jpg', 'library_header.jpg', 'library_hero.jpg') {
             $p = Join-Path $base $n
-            if (Test-Path -LiteralPath $p) { $src = $p; break }
+            if (Test-Path -LiteralPath $p) {
+                $src = $p
+                if ($n -notlike 'library_600x900*') { $kind = 'wide' }
+                break
+            }
         }
     }
     if (-not $src -and $g.Exe -and (Test-Path -LiteralPath $g.Exe)) {
+        $kind = 'icon'
         try {
             Add-Type -AssemblyName System.Drawing
             $ico = [System.Drawing.Icon]::ExtractAssociatedIcon($g.Exe)
@@ -3561,11 +3658,12 @@ function Get-GameArt {
         $img = New-Object System.Windows.Media.Imaging.BitmapImage
         $img.BeginInit()
         $img.CacheOption = 'OnLoad'
-        $img.DecodePixelWidth = 168
+        if ($kind -ne 'icon') { $img.DecodePixelWidth = 168 }
         $img.UriSource = [Uri]$src
         $img.EndInit()
         $img.Freeze()
         $g | Add-Member -NotePropertyName Art -NotePropertyValue $img -Force
+        $g | Add-Member -NotePropertyName ArtKind -NotePropertyValue $kind -Force
         if ($src -like (Join-Path $env:TEMP 'pulse-art-*')) { Remove-Item -LiteralPath $src -Force -ErrorAction SilentlyContinue }
         return $img
     } catch { return $null }
@@ -3687,11 +3785,28 @@ $script:SearchTimer.Add_Tick({
 })
 
 function Select-SafeFixes {
+    $n = 0
     foreach ($t in $script:Tweaks) {
-        if (-not $t.OneShot -and -not $t.Exp -and -not $script:Applied[$t.Id]) { $script:State[$t.Id] = $true }
+        if (-not $t.OneShot -and -not $t.Exp -and -not $script:Applied[$t.Id]) {
+            if (-not $script:State[$t.Id]) { $n++ }
+            $script:State[$t.Id] = $true
+        }
     }
     Show-List
-    Write-Log 'Ticked every base change without an experimental tag. Game options stay off.'
+    $script:Status.Text = "Ticked $n safe change(s)."
+    Write-Log "Ticked every base change without an experimental tag ($n newly ticked). Game options stay off."
+    Show-Toast "Ticked $n safe change(s). Review them, then press Apply."
+}
+
+function Clear-Ticks {
+    $n = 0
+    foreach ($t in $script:Active) {
+        if (-not $t.OneShot -and $script:State[$t.Id]) { $script:State[$t.Id] = $false; $n++ }
+    }
+    Show-List
+    $script:Status.Text = 'Ticks cleared.'
+    Write-Log "Cleared $n ticked change(s)."
+    Show-Toast 'Every tick is off. Applied changes stay on until you press Undo.'
 }
 
 function Rescan-State {
@@ -3723,7 +3838,10 @@ $window.FindName('NavMaintenance').Add_Click({ Set-Nav 'Maintenance' })
 $script:BtnApply.Add_Click({ Invoke-Apply })
 $script:BtnUndo.Add_Click({ Invoke-Undo })
 $script:BtnScan.Add_Click({ Rescan-State })
+$window.FindName('RestoreChk').Add_Checked({ Save-Settings })
+$window.FindName('RestoreChk').Add_Unchecked({ Save-Settings })
 $script:BtnSafe.Add_Click({ Select-SafeFixes })
+$script:BtnClear.Add_Click({ Clear-Ticks })
 $window.FindName('ThemePanel').Add_Click({ Set-Theme 'Panel' -Rebuild })
 $window.FindName('ThemePaper').Add_Click({ Set-Theme 'Paper' -Rebuild })
 $window.FindName('BtnKeys').Add_Click({ Show-Palette })
@@ -3731,6 +3849,15 @@ $window.FindName('BtnOpenLog').Add_Click({ try { Start-Process notepad.exe $scri
 $window.FindName('SearchBox').Add_LostKeyboardFocus({
     if (-not $window.FindName('SearchBox').Text) { $script:SearchHint.Visibility = 'Visible' }
 })
+
+function Restore-SavedGameTicks {
+    foreach ($savedId in $script:SavedTickIds) {
+        if ($savedId -notlike 'game|*') { continue }
+        if (@($script:GameTweaks | Where-Object { $_.Id -eq $savedId }).Count -gt 0) { $script:State[$savedId] = $true }
+    }
+    $script:SavedTickIds = @()
+    Update-SelectionCounter
+}
 
 function Find-Score {
     param([string]$Hay, [string]$Needle)
@@ -3761,6 +3888,7 @@ function Get-PaletteItems {
     $actions = @(
         @{ Id = 'apply'; Label = 'Apply the ticked changes'; Key = 'Ctrl+Enter' },
         @{ Id = 'safe'; Label = 'Select every safe change'; Key = '' },
+        @{ Id = 'clear'; Label = 'Clear every tick'; Key = '' },
         @{ Id = 'undo'; Label = 'Undo every applied change'; Key = '' },
         @{ Id = 'rescan'; Label = 'Rescan this PC'; Key = 'F5' },
         @{ Id = 'theme'; Label = 'Switch between Panel and Paper'; Key = '' },
@@ -3872,6 +4000,7 @@ function Invoke-PaletteItem {
             switch ($it.Id) {
                 'apply' { Invoke-Apply }
                 'safe' { Select-SafeFixes }
+                'clear' { Clear-Ticks }
                 'undo' { Invoke-Undo }
                 'rescan' { Rescan-State }
                 'theme' { Set-Theme $(if ($script:Theme -eq 'Panel') { 'Paper' } else { 'Panel' }) }
@@ -3973,6 +4102,7 @@ if ($SmokeTest -or $SliderTest) {
         try {
             $script:Games = @(Get-InstalledGames)
             Build-GameTweaks
+            Restore-SavedGameTicks
             Write-Log ("Games found: {0} ({1})" -f $script:Games.Count, (($script:Games | ForEach-Object { $_.Name }) -join ', '))
             Write-Log ("Counts: base {0}, game {1}, active {2}, options per game {3}" -f $script:Tweaks.Count, $script:GameTweaks.Count, $script:Active.Count, $script:GameOptions.Count)
             if ($script:Filter -eq 'Games') { Show-Games }
