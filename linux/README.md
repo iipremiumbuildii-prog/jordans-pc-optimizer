@@ -53,10 +53,11 @@ when you have read the list below.
 | GNOME search providers | External search providers are off. Local search still works. |
 | GNOME lock screen notifications | Notification text is hidden on the lock screen. |
 | GNOME animations and hot corner | Desktop animations off. The top-left hot corner off. |
-| GNOME clock and battery | Seconds and the weekday are shown in the clock. The battery percentage is shown. |
+| GNOME clock and battery | Seconds, the date and the weekday are shown in the clock. The battery percentage is shown. |
 | GNOME sound effects | Event sounds and input feedback sounds off. |
 | GNOME file manager | Hidden files shown. Folders sort first. |
-| GNOME touchpad | Tap to click on. Natural scroll off. |
+| GNOME touchpad and mouse | Tap to click on. Natural scroll off. Middle-click emulation on. |
+| GNOME window behaviour | Resize windows with the right mouse button. |
 | GNOME lock screen security | The lock screen stays on. |
 | GNOME temp file cleanup | GNOME removes old temporary files. |
 | Crash reporting services | `apport`, `whoopsie` and ABRT are stopped and disabled when they are installed and can be disabled. |
@@ -97,6 +98,6 @@ need a different tool for each desktop or distribution.
 
 The script passes `bash -n`. Its logic was run on a non-Linux host with simulated `gsettings` and
 `systemctl` commands: apply, status, a second apply, Undo, a KDE session that skips only the GNOME
-groups, and restore of a unit that was enabled but not running. That run covers all 18 GNOME
+groups, and restore of a unit that was enabled but not running. That run covers all 22 GNOME
 settings. It has not yet been run on a real Linux desktop. If a group shows `failed`, send the
 output, your distribution and your desktop.

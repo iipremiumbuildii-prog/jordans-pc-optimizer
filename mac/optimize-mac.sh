@@ -390,7 +390,7 @@ undo_all() {
   fi
   if grep -q '^/Library/' "$STATE_FILE"; then
     if ! sudo -v; then
-      die "An administrator password is needed to restore the analytics settings."
+      die "An administrator password is needed to restore the system settings."
     fi
   fi
   failures=0
@@ -416,6 +416,10 @@ undo_all() {
     done < <(printf '%s\n' "$keys")
     if [ "$ok" -eq 1 ]; then
       say "${GREEN}ok${RESET}"
+      if [ "$id" = "analytics" ] || [ "$id" = "guest" ]; then
+        sudo chmod 644 "$SYSTEM_PLIST" >/dev/null 2>&1 || true
+        sudo chmod 644 "/Library/Preferences/com.apple.loginwindow.plist" >/dev/null 2>&1 || true
+      fi
     else
       say "${RED}failed${RESET}"
       if [ "$id" = "safari" ]; then

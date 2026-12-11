@@ -15,7 +15,7 @@ set -u
 
 STATE_DIR="$HOME/.jordans-linux-optimizer"
 STATE_FILE="$STATE_DIR/backup.tsv"
-TWEAK_GROUPS="gnome-usage gnome-recent gnome-search gnome-lock gnome-effects gnome-clock gnome-sound gnome-files gnome-touchpad gnome-lock-security gnome-cleanup crash-reports login-news"
+TWEAK_GROUPS="gnome-usage gnome-recent gnome-search gnome-lock gnome-effects gnome-clock gnome-sound gnome-files gnome-touchpad gnome-window gnome-lock-security gnome-cleanup crash-reports login-news"
 
 if [ -t 1 ] && [ "${TERM:-}" != "dumb" ]; then
   BOLD=$(printf '\033[1m')
@@ -62,7 +62,8 @@ group_title() {
     gnome-clock) say "GNOME clock and battery" ;;
     gnome-sound) say "GNOME sound effects" ;;
     gnome-files) say "GNOME file manager" ;;
-    gnome-touchpad) say "GNOME touchpad" ;;
+    gnome-touchpad) say "GNOME touchpad and mouse" ;;
+    gnome-window) say "GNOME window behaviour" ;;
     gnome-lock-security) say "GNOME lock screen security" ;;
     gnome-cleanup) say "GNOME temp file cleanup" ;;
     crash-reports) say "Crash reporting services" ;;
@@ -89,12 +90,14 @@ group_keys() {
     gnome-effects)
       printf '%s\n' \
         'org.gnome.desktop.interface|enable-animations|false' \
-        'org.gnome.shell|enable-hot-corners|false'
+        'org.gnome.desktop.interface|enable-hot-corners|false'
       ;;
     gnome-clock)
       printf '%s\n' \
         'org.gnome.desktop.interface|clock-show-seconds|true' \
+        'org.gnome.desktop.interface|clock-show-date|true' \
         'org.gnome.desktop.interface|clock-show-weekday|true' \
+        'org.gnome.desktop.calendar|show-weekdate|true' \
         'org.gnome.desktop.interface|show-battery-percentage|true'
       ;;
     gnome-sound)
@@ -110,7 +113,11 @@ group_keys() {
     gnome-touchpad)
       printf '%s\n' \
         'org.gnome.desktop.peripherals.touchpad|tap-to-click|true' \
-        'org.gnome.desktop.peripherals.touchpad|natural-scroll|false'
+        'org.gnome.desktop.peripherals.touchpad|natural-scroll|false' \
+        'org.gnome.desktop.peripherals.mouse|middle-click-emulation|true'
+      ;;
+    gnome-window)
+      printf '%s\n' 'org.gnome.desktop.wm.preferences|resize-with-right-button|true'
       ;;
     gnome-lock-security)
       printf '%s\n' 'org.gnome.desktop.screensaver|lock-enabled|true'
