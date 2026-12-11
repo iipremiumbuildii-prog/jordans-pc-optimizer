@@ -10,7 +10,7 @@
     Test: powershell -File PcOptimizer.ps1 -SelfTest
 #>
 [CmdletBinding()]
-param([switch]$SelfTest, [switch]$SmokeTest, [switch]$NoElevate, [switch]$SliderTest, [switch]$SearchTest, [string]$StartTab = 'All')
+param([switch]$SelfTest, [switch]$SmokeTest, [switch]$NoElevate, [switch]$SliderTest, [switch]$SearchTest, [switch]$TakeOver, [string]$StartTab = 'All')
 
 $ErrorActionPreference = 'Stop'
 $script:Root = $PSScriptRoot
@@ -1299,7 +1299,7 @@ function Set-Theme {
         Save-Settings
         Update-Chrome
         try {
-            Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', ('"{0}"' -f $PSCommandPath)) | Out-Null
+            Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', ('"{0}"' -f $PSCommandPath), '-TakeOver') | Out-Null
             $window.Close()
         } catch {
             Show-Toast 'Could not reopen. Start the app again by hand.' 'danger'
@@ -1936,38 +1936,52 @@ $isAdmin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administ
 
 # Single instance: a second run raises the open window and exits.
 if (-not $SmokeTest -and -not $SliderTest -and -not $SearchTest) {
-    if (-not ('Jordans.Focus' -as [type])) {
-        Add-Type -Name Focus -Namespace Jordans -MemberDefinition @'
+    $instanceReady = $true
+    try {
+        if (-not ('Jordans.Focus' -as [type])) {
+            Add-Type -Name Focus -Namespace Jordans -MemberDefinition @'
 [DllImport("user32.dll")] public static extern bool AllowSetForegroundWindow(int id);
 [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
 [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr h, int c);
 [DllImport("user32.dll")] public static extern void SwitchToThisWindow(IntPtr h, bool alt);
 [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
 '@
-    }
-    $keyBytes = [Text.Encoding]::UTF8.GetBytes($script:Root.ToLowerInvariant())
-    $keyHash = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($keyBytes)).Replace('-', '').Substring(0, 16)
-    $focusName = 'Local\JordansPCFocus-' + $keyHash
-    $script:FocusEvent = $null
-    $script:InstanceMutex = New-Object System.Threading.Mutex($false, ('Local\JordansPCOptimizer-' + $keyHash))
-    if (-not $script:InstanceMutex.WaitOne(0)) {
-        try {
-            [void][Jordans.Focus]::AllowSetForegroundWindow(-1)
+        }
+    } catch { $instanceReady = $false }
+
+    if ($instanceReady) {
+        $keyBytes = [Text.Encoding]::UTF8.GetBytes($script:Root.ToLowerInvariant())
+        $keyHash = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($keyBytes)).Replace('-', '').Substring(0, 16)
+        $focusName = 'Local\JordansPCFocus-' + $keyHash
+        $script:FocusEvent = $null
+        $script:InstanceMutex = New-Object System.Threading.Mutex($false, ('Local\JordansPCOptimizer-' + $keyHash))
+        $owns = $false
+        try { $owns = $script:InstanceMutex.WaitOne(0) }
+        catch [System.Threading.AbandonedMutexException] { $owns = $true }
+        if (-not $owns -and $TakeOver) {
+            # Theme switch: wait for the old window to release the lock.
+            try { $owns = $script:InstanceMutex.WaitOne(15000) }
+            catch [System.Threading.AbandonedMutexException] { $owns = $true }
+        }
+        if (-not $owns) {
             try {
-                $evt = [System.Threading.EventWaitHandle]::OpenExisting($focusName)
-                [void]$evt.Set()
-                $evt.Dispose()
+                [void][Jordans.Focus]::AllowSetForegroundWindow(-1)
+                try {
+                    $evt = [System.Threading.EventWaitHandle]::OpenExisting($focusName)
+                    [void]$evt.Set()
+                    $evt.Dispose()
+                } catch { }
+                Start-Sleep -Milliseconds 500
+                $open = Get-Process -Name powershell -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -eq 'Jordans PC Optimizer' } | Select-Object -First 1
+                if ($open -and ([Jordans.Focus]::GetForegroundWindow() -ne $open.MainWindowHandle)) {
+                    [void][Jordans.Focus]::ShowWindowAsync($open.MainWindowHandle, 9)
+                    [Jordans.Focus]::SwitchToThisWindow($open.MainWindowHandle, $true)
+                }
             } catch { }
-            Start-Sleep -Milliseconds 500
-            $open = Get-Process -Name powershell -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -eq 'Jordans PC Optimizer' } | Select-Object -First 1
-            if ($open -and ([Jordans.Focus]::GetForegroundWindow() -ne $open.MainWindowHandle)) {
-                [void][Jordans.Focus]::ShowWindowAsync($open.MainWindowHandle, 9)
-                [Jordans.Focus]::SwitchToThisWindow($open.MainWindowHandle, $true)
-            }
-        } catch { }
-        exit 0
+            exit 0
+        }
+        $script:FocusEvent = New-Object System.Threading.EventWaitHandle($false, [System.Threading.EventResetMode]::AutoReset, $focusName)
     }
-    $script:FocusEvent = New-Object System.Threading.EventWaitHandle($false, [System.Threading.EventResetMode]::AutoReset, $focusName)
 }
 if (-not $isAdmin -and -not $SmokeTest -and -not $NoElevate) {
     try {

@@ -14,8 +14,8 @@ irm https://raw.githubusercontent.com/iipremiumbuildii-prog/jordans-pc-optimizer
 
 This downloads the app from the public repository, installs it for your user, adds the `jpo`
 command, and opens the window. If the app is already open, the command brings that window to the
-front. It never starts a second copy. The installer and the app are plain text; read either one in the
-repository before you run it.
+front. Running it again from the same folder does not start a second copy. The installer and the app
+are plain text; read either one in the repository before you run it.
 
 The app changes Windows settings. It comes with no warranty. Use it at your own risk.
 
