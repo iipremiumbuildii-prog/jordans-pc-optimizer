@@ -178,6 +178,59 @@ function Reset-RegSpec {
     else { Set-RegValue -Path $r.Path -Name $r.Name -Value $r.Original -Kind $kind }
 }
 
+# Some debloat changes remove a whole registry key instead of setting a value.
+# reg.exe handles the '*' key names in the sharing handlers, which a PowerShell
+# drive path can treat as a wildcard. Input paths use the HKLM:\ form for
+# Test-Path and are converted for reg.exe.
+
+function ConvertTo-RegExePath {
+    param([string]$Path)
+    return ($Path -replace '^HK(LM|CU|U|CR):', 'HK$1')
+}
+
+function Remove-RegKey {
+    param([string]$Path)
+    if (Test-Path -LiteralPath $Path) {
+        & reg.exe delete (ConvertTo-RegExePath $Path) /f 2>&1 | Out-Null
+    }
+}
+
+function New-RegKey {
+    param([string]$Path, [string]$Default)
+    $p = ConvertTo-RegExePath $Path
+    if ($PSBoundParameters.ContainsKey('Default')) { & reg.exe add $p /ve /d $Default /f 2>&1 | Out-Null }
+    else { & reg.exe add $p /f 2>&1 | Out-Null }
+    if ($LASTEXITCODE -ne 0) { throw "The registry key could not be created: $Path" }
+}
+
+function Test-RegKeyAbsent {
+    param([string[]]$Paths)
+    foreach ($p in @($Paths)) { if (Test-Path -LiteralPath $p) { return $false } }
+    return $true
+}
+
+function Test-FolderDeny {
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { return $false }
+    try {
+        $acl = Get-Acl -LiteralPath $Path -ErrorAction Stop
+        foreach ($a in @($acl.Access)) {
+            if ($a.AccessControlType -ne 'Deny') { continue }
+            $sid = $a.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value
+            if ($sid -eq 'S-1-1-0') { return $true }
+        }
+    } catch { }
+    return $false
+}
+
+function Set-FolderDeny {
+    param([string]$Path, [switch]$Remove)
+    if (-not (Test-Path -LiteralPath $Path)) { New-Item -ItemType Directory -Path $Path -Force | Out-Null }
+    if ($Remove) { & icacls.exe $Path /remove:d '*S-1-1-0' 2>&1 | Out-Null }
+    else { & icacls.exe $Path /deny '*S-1-1-0:(W)' 2>&1 | Out-Null }
+    if ($LASTEXITCODE -ne 0) { throw "The folder permissions could not be changed: $Path" }
+}
+
 function DoEvents {
     try { [System.Windows.Forms.Application]::DoEvents() } catch { }
 }
@@ -579,8 +632,13 @@ $script:DebloatAppList = @(
     @{ Id = 'Microsoft.XboxSpeechToTextOverlay'; Safe = $false; Name = 'Xbox Speech To Text Overlay' }
     @{ Id = 'Microsoft.Xbox.TCUI'; Safe = $false; Name = 'Xbox TCUI' }
     @{ Id = 'XPFFTQ037JWMHS'; Safe = $false; Name = 'XPFFTQ037JWMHS' }
+    @{ Id = 'Microsoft.WindowsStore'; Safe = $false; Name = 'Microsoft Store' }
+    @{ Id = 'MicrosoftWindows.Client.WebExperience'; Safe = $false; Name = 'Windows Web Experience' }
 )
-# 163 apps, 86 marked safe
+# 165 apps, 86 marked safe
+
+# Display order for the Debloat tab groups.
+$script:DebloatGroupOrder = @('Ads and suggestions', 'AI', 'Start and taskbar', 'Gaming', 'Explorer', 'Appearance', 'Updates and system', 'Vendor apps', 'Big removals')
 
 $script:Tweaks = @(
 
@@ -662,14 +720,43 @@ $script:Tweaks = @(
     }
 
     # ---------------- Privacy ----------------
-    New-Tweak -Id 'telemetry' -Name 'Stop Windows telemetry' -Cat 'Privacy' -Risk 'Low' -Desc 'Sets the diagnostic data level to the minimum and disables the telemetry services.' -Detect {
-        (Get-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection' 'AllowTelemetry') -eq 0
+    New-Tweak -Id 'telemetry' -Name 'Stop Windows telemetry' -Cat 'Privacy' -Risk 'Low' -Desc 'Sets the diagnostic data level to the minimum, stops the telemetry services and turns off typing, speech and feedback collection.' -Detect {
+        (Get-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection' 'AllowTelemetry') -eq 0 -and
+        (Get-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Privacy' 'TailoredExperiencesWithDiagnosticDataEnabled') -eq 0 -and
+        (Get-RegValue 'HKCU:\Software\Microsoft\Input\TIPC' 'Enabled') -eq 0 -and
+        [Environment]::GetEnvironmentVariable('POWERSHELL_TELEMETRY_OPTOUT', 'Machine') -eq '1'
     } -Apply {
         Set-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection' 'AllowTelemetry' 0
+        Set-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Privacy' 'TailoredExperiencesWithDiagnosticDataEnabled' 0
+        Set-RegValue 'HKCU:\Software\Microsoft\Speech_OneCore\Settings\OnlineSpeechPrivacy' 'HasAccepted' 0
+        Set-RegValue 'HKCU:\Software\Microsoft\Input\TIPC' 'Enabled' 0
+        Set-RegValue 'HKCU:\Software\Microsoft\InputPersonalization' 'RestrictImplicitInkCollection' 1
+        Set-RegValue 'HKCU:\Software\Microsoft\InputPersonalization' 'RestrictImplicitTextCollection' 1
+        Set-RegValue 'HKCU:\Software\Microsoft\InputPersonalization\TrainedDataStore' 'HarvestContacts' 0
+        Set-RegValue 'HKCU:\Software\Microsoft\Personalization\Settings' 'AcceptedPrivacyPolicy' 0
+        Set-RegValue 'HKCU:\Software\Microsoft\Siuf\Rules' 'NumberOfSIUFInPeriod' 0
+        Remove-RegValue 'HKCU:\Software\Microsoft\Siuf\Rules' 'PeriodInNanoSeconds'
+        Set-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection' 'DoNotShowFeedbackNotifications' 1
+        Set-RegValue 'HKCU:\Control Panel\International\User Profile' 'HttpAcceptLanguageOptOut' 1
+        Set-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\AppCompat' 'AITEnable' 0
+        [Environment]::SetEnvironmentVariable('POWERSHELL_TELEMETRY_OPTOUT', '1', 'Machine')
         Set-Svc -Name 'DiagTrack' -StartupType Disabled -Stop
         Set-Svc -Name 'dmwappushservice' -StartupType Disabled -Stop
     } -Undo {
         Set-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection' 'AllowTelemetry' 1
+        Set-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Privacy' 'TailoredExperiencesWithDiagnosticDataEnabled' 1
+        Set-RegValue 'HKCU:\Software\Microsoft\Speech_OneCore\Settings\OnlineSpeechPrivacy' 'HasAccepted' 1
+        Set-RegValue 'HKCU:\Software\Microsoft\Input\TIPC' 'Enabled' 1
+        Remove-RegValue 'HKCU:\Software\Microsoft\InputPersonalization' 'RestrictImplicitInkCollection'
+        Remove-RegValue 'HKCU:\Software\Microsoft\InputPersonalization' 'RestrictImplicitTextCollection'
+        Set-RegValue 'HKCU:\Software\Microsoft\InputPersonalization\TrainedDataStore' 'HarvestContacts' 1
+        Set-RegValue 'HKCU:\Software\Microsoft\Personalization\Settings' 'AcceptedPrivacyPolicy' 1
+        Remove-RegValue 'HKCU:\Software\Microsoft\Siuf\Rules' 'NumberOfSIUFInPeriod'
+        Remove-RegValue 'HKCU:\Software\Microsoft\Siuf\Rules' 'PeriodInNanoSeconds'
+        Remove-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection' 'DoNotShowFeedbackNotifications'
+        Remove-RegValue 'HKCU:\Control Panel\International\User Profile' 'HttpAcceptLanguageOptOut'
+        Remove-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\AppCompat' 'AITEnable'
+        [Environment]::SetEnvironmentVariable('POWERSHELL_TELEMETRY_OPTOUT', $null, 'Machine')
         Set-Svc -Name 'DiagTrack' -StartupType Automatic
         Start-Service DiagTrack -ErrorAction SilentlyContinue
         Set-Svc -Name 'dmwappushservice' -StartupType Manual
@@ -684,16 +771,23 @@ $script:Tweaks = @(
     }
 
     New-Tweak -Id 'web-search' -Name 'Remove web results from Start search' -Cat 'Privacy' -Risk 'Low' -Desc 'Start search stops sending what you type to Bing. Local results only.' -Note 'Search becomes faster because it needs no network round trip.' -Detect {
-        (Get-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Search' 'BingSearchEnabled') -eq 0
+        (Get-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Search' 'BingSearchEnabled') -eq 0 -and
+        (Get-RegValue 'HKCU:\SOFTWARE\Policies\Microsoft\Windows\Explorer' 'DisableSearchBoxSuggestions') -eq 1
     } -Apply {
         Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Search' 'BingSearchEnabled' 0
         Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Search' 'CortanaConsent' 0
+        Set-RegValue 'HKCU:\SOFTWARE\Policies\Microsoft\Windows\Explorer' 'DisableSearchBoxSuggestions' 1
         Set-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Search' 'DisableWebSearch' 1
         Set-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Search' 'ConnectedSearchUseWeb' 0
+        Set-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Search' 'AllowCortana' 0
+        Set-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Search' 'CortanaConsent' 0
     } -Undo {
         Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Search' 'BingSearchEnabled' 1
+        Set-RegValue 'HKCU:\SOFTWARE\Policies\Microsoft\Windows\Explorer' 'DisableSearchBoxSuggestions' 0
         Remove-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Search' 'DisableWebSearch'
         Remove-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Search' 'ConnectedSearchUseWeb'
+        Remove-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Search' 'AllowCortana'
+        Remove-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Search' 'CortanaConsent'
     }
 
     New-Tweak -Id 'activity-history' -Name 'Turn off activity history' -Cat 'Privacy' -Risk 'Low' -Desc 'Windows stops collecting and uploading a log of the apps you open.' -Detect {
@@ -708,16 +802,61 @@ $script:Tweaks = @(
         Set-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\System' 'UploadUserActivities' 1
     }
 
-    New-Tweak -Id 'suggestions' -Name 'Stop suggested apps and tips' -Cat 'Privacy' -Risk 'Low' -Desc 'Windows stops installing promoted apps and showing "tips" in Settings and the Start menu.' -Detect {
-        (Get-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' 'SystemPaneSuggestionsEnabled') -eq 0
+    New-Tweak -Id 'suggestions' -Name 'Stop suggested apps and tips' -Cat 'Privacy' -Risk 'Low' -Desc 'Windows stops installing promoted apps and showing tips, recommendations and settings suggestions.' -Detect {
+        (Get-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' 'SystemPaneSuggestionsEnabled') -eq 0 -and
+        (Get-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'Start_IrisRecommendations') -eq 0
     } -Apply {
-        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' 'SystemPaneSuggestionsEnabled' 0
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' 'SubscribedContent-310093Enabled' 0
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' 'SubscribedContent-338388Enabled' 0
         Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' 'SubscribedContent-338389Enabled' 0
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' 'SubscribedContent-338393Enabled' 0
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' 'SubscribedContent-353694Enabled' 0
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' 'SubscribedContent-353696Enabled' 0
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' 'SubscribedContent-353698Enabled' 0
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' 'SystemPaneSuggestionsEnabled' 0
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' 'SoftLandingEnabled' 0
         Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' 'SilentInstalledAppsEnabled' 0
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' 'PreInstalledAppsEnabled' 0
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' 'OemPreInstalledAppsEnabled' 0
+        Set-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'Start_IrisRecommendations' 0
+        Set-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'ShowSyncProviderNotifications' 0
+        Set-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'Start_AccountNotifications' 0
+        Set-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\SystemSettings\AccountNotifications' 'EnableAccountNotifications' 0
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\UserProfileEngagement' 'ScoobeSystemSettingEnabled' 0
+        Set-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\Windows.SystemToast.Suggested' 'Enabled' 0
+        Set-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Mobility' 'OptedIn' 0
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Notifications\Settings\Windows.SystemToast.BackupReminder' 'Enabled' 0
+        Set-RegValue 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsBackup' 'DisableMonitoring' 1
+        Set-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\CDP' 'EnablePromotionalAppsForShare' 0
+        Set-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent' 'DisableCopilotPinScreen' 1
+        Set-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent' 'DisableGetStarted' 1
+        Set-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Explorer' 'HideRecommendedPersonalizedSites' 1
     } -Undo {
-        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' 'SystemPaneSuggestionsEnabled' 1
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' 'SubscribedContent-310093Enabled' 1
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' 'SubscribedContent-338388Enabled' 1
         Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' 'SubscribedContent-338389Enabled' 1
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' 'SubscribedContent-338393Enabled' 1
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' 'SubscribedContent-353694Enabled' 1
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' 'SubscribedContent-353696Enabled' 1
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' 'SubscribedContent-353698Enabled' 1
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' 'SystemPaneSuggestionsEnabled' 1
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' 'SoftLandingEnabled' 1
         Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' 'SilentInstalledAppsEnabled' 1
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' 'PreInstalledAppsEnabled' 1
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' 'OemPreInstalledAppsEnabled' 1
+        Set-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'Start_IrisRecommendations' 1
+        Set-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'ShowSyncProviderNotifications' 1
+        Set-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'Start_AccountNotifications' 1
+        Set-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\SystemSettings\AccountNotifications' 'EnableAccountNotifications' 1
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\UserProfileEngagement' 'ScoobeSystemSettingEnabled' 1
+        Set-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\Windows.SystemToast.Suggested' 'Enabled' 1
+        Set-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Mobility' 'OptedIn' 1
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Notifications\Settings\Windows.SystemToast.BackupReminder' 'Enabled' 1
+        Set-RegValue 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsBackup' 'DisableMonitoring' 0
+        Remove-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\CDP' 'EnablePromotionalAppsForShare'
+        Remove-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent' 'DisableCopilotPinScreen'
+        Remove-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent' 'DisableGetStarted'
+        Remove-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Explorer' 'HideRecommendedPersonalizedSites'
     }
 
     New-Tweak -Id 'delivery-opt' -Name 'Stop update uploads to other PCs' -Cat 'Privacy' -Risk 'Low' -Desc 'Windows Update stops using your upload speed to send updates to strangers.' -Detect {
@@ -897,12 +1036,25 @@ $script:Tweaks = @(
         Remove-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\LocationAndSensors' 'DisableLocation'
     }
 
-    New-Tweak -Id 'copilot-off' -Name 'Turn off Copilot' -Cat 'Privacy' -Risk 'Low' -Desc 'Removes the Copilot button and stops the Copilot process from starting.' -Detect {
-        (Get-RegValue 'HKCU:\SOFTWARE\Policies\Microsoft\Windows\WindowsCopilot' 'TurnOffWindowsCopilot') -eq 1
+    New-Tweak -Id 'copilot-off' -Name 'Turn off Copilot' -Cat 'Privacy' -Risk 'Low' -Desc 'Removes the Copilot button, taskbar pin and nudges, stops the Copilot process from starting and blocks the right-click entry.' -Detect {
+        (Get-RegValue 'HKCU:\SOFTWARE\Policies\Microsoft\Windows\WindowsCopilot' 'TurnOffWindowsCopilot') -eq 1 -and
+        (Get-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'ShowCopilotButton') -eq 0
     } -Apply {
         Set-RegValue 'HKCU:\SOFTWARE\Policies\Microsoft\Windows\WindowsCopilot' 'TurnOffWindowsCopilot' 1
+        Set-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsCopilot' 'TurnOffWindowsCopilot' 1
+        Set-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'ShowCopilotButton' 0
+        Set-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'CopilotPWAPin' 0
+        Set-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'TaskbarCompanion' 0
+        Set-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'ShowCopilotNudges' 0
+        Set-RegValue 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Shell Extensions\Blocked' '{CB3B0003-8088-4EDE-8769-8B354AB2FF8C}' '' -Kind String
     } -Undo {
         Remove-RegValue 'HKCU:\SOFTWARE\Policies\Microsoft\Windows\WindowsCopilot' 'TurnOffWindowsCopilot'
+        Remove-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsCopilot' 'TurnOffWindowsCopilot'
+        Set-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'ShowCopilotButton' 1
+        Remove-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'CopilotPWAPin'
+        Remove-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'TaskbarCompanion'
+        Remove-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'ShowCopilotNudges'
+        Remove-RegValue 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Shell Extensions\Blocked' '{CB3B0003-8088-4EDE-8769-8B354AB2FF8C}'
     }
 
     New-Tweak -Id 'spotlight-off' -Name 'Turn off lock screen tips and ads' -Cat 'Privacy' -Risk 'Low' -Desc 'Stops Windows Spotlight from downloading pictures and promoted text to the lock screen.' -Detect {
@@ -1324,12 +1476,25 @@ $script:Tweaks = @(
         Remove-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers' 'TdrDelay'
     }
 
-    New-Tweak -Id 'recall-off' -Name 'Turn off Recall snapshots' -Cat 'Privacy' -Risk 'Low' -Desc 'Windows stops saving pictures of your screen for the Recall feature.' -Detect {
-        (Get-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsAI' 'DisableAIDataAnalysis') -eq 1
+    New-Tweak -Id 'recall-off' -Name 'Turn off Recall snapshots' -Cat 'Privacy' -Risk 'Low' -Desc 'Windows stops saving pictures of your screen for Recall and stops the related click-to-do feature.' -Detect {
+        (Get-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsAI' 'DisableAIDataAnalysis') -eq 1 -and
+        (Get-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsAI' 'DisableClickToDo') -eq 1
     } -Apply {
         Set-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsAI' 'DisableAIDataAnalysis' 1
+        Set-RegValue 'HKCU:\SOFTWARE\Policies\Microsoft\Windows\WindowsAI' 'DisableAIDataAnalysis' 1
+        Set-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsAI' 'AllowRecallEnablement' 0
+        Set-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsAI' 'TurnOffSavingSnapshots' 1
+        Set-RegValue 'HKCU:\SOFTWARE\Policies\Microsoft\Windows\WindowsAI' 'DisableClickToDo' 1
+        Set-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsAI' 'DisableClickToDo' 1
+        Set-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'RecallPin' 0
     } -Undo {
         Remove-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsAI' 'DisableAIDataAnalysis'
+        Remove-RegValue 'HKCU:\SOFTWARE\Policies\Microsoft\Windows\WindowsAI' 'DisableAIDataAnalysis'
+        Remove-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsAI' 'AllowRecallEnablement'
+        Remove-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsAI' 'TurnOffSavingSnapshots'
+        Remove-RegValue 'HKCU:\SOFTWARE\Policies\Microsoft\Windows\WindowsAI' 'DisableClickToDo'
+        Remove-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsAI' 'DisableClickToDo'
+        Remove-RegValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'RecallPin'
     }
 
     New-Tweak -Id 'update-no-reboot' -Name 'Stop Windows Update restarting you' -Cat 'Registry' -Risk 'Medium' -Desc 'Updates still install, but Windows no longer restarts while you are signed in.' -Note 'Install the update yourself at a time that suits you.' -Detect {
@@ -1341,11 +1506,17 @@ $script:Tweaks = @(
     }
 
     New-Tweak -Id 'update-no-drivers' -Name 'Keep driver updates out of Windows Update' -Cat 'Registry' -Risk 'Medium' -Desc 'Feature and security updates still arrive. Automatic driver installs stop.' -Note 'Update drivers from the maker of the PC or card instead.' -Detect {
-        (Get-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate' 'ExcludeWUDriversInQualityUpdate') -eq 1
+        (Get-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate' 'ExcludeWUDriversInQualityUpdate') -eq 1 -and
+        (Get-RegValue 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\DriverSearching' 'SearchOrderConfig') -eq 3 -and
+        (Get-RegValue 'HKLM:\SOFTWARE\Microsoft\WindowsUpdate\UpdatePolicy\PolicyState' 'ExcludeWUDrivers') -eq 1
     } -Apply {
         Set-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate' 'ExcludeWUDriversInQualityUpdate' 1
+        Set-RegValue 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\DriverSearching' 'SearchOrderConfig' 3
+        Set-RegValue 'HKLM:\SOFTWARE\Microsoft\WindowsUpdate\UpdatePolicy\PolicyState' 'ExcludeWUDrivers' 1
     } -Undo {
         Remove-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate' 'ExcludeWUDriversInQualityUpdate'
+        Set-RegValue 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\DriverSearching' 'SearchOrderConfig' 1
+        Set-RegValue 'HKLM:\SOFTWARE\Microsoft\WindowsUpdate\UpdatePolicy\PolicyState' 'ExcludeWUDrivers' 0
     }
 
     New-Tweak -Id 'ntfs-memory' -Name 'Give NTFS more RAM for file work' -Cat 'Registry' -Risk 'Low' -Desc 'Windows keeps more file system data in memory, which helps big folders and game installs.' -Detect {
@@ -1848,6 +2019,225 @@ public class MemUtil {
         if (-not (Test-Path -LiteralPath $setup)) { throw 'The OneDrive uninstaller was not found. Nothing was removed.' }
         Start-Process -FilePath $setup -ArgumentList '/uninstall' -Wait
         Write-Log 'OneDrive was removed. The OneDrive folder and files were not deleted.'
+    }
+
+    # ---- added after the Win11Debloat and WinUtil coverage audit. Offline only. ----
+
+    New-RegTweak -Id 'debloat-consumer-features' -Name 'Stop Windows from installing promoted apps' -Group 'Ads and suggestions' -Desc 'Stops Windows from installing suggested Store apps by itself and from showing promoted app suggestions.' -Reg @(
+        @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent'; Name = 'DisableWindowsConsumerFeatures'; Value = 1 }
+    )
+
+    New-RegTweak -Id 'debloat-lockscreen-tips' -Name 'Remove tips and ads from the lock screen' -Group 'Ads and suggestions' -Desc 'Stops the fun facts, tips and rotating overlay text on the lock screen. The lock screen picture stays.' -Reg @(
+        @{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager'; Name = 'SubscribedContent-338387Enabled'; Value = 0; Original = 1 }
+        @{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager'; Name = 'RotatingLockScreenOverlayEnabled'; Value = 0; Original = 1 }
+    )
+
+    New-RegTweak -Id 'debloat-start-webview2' -Name 'Turn off the web content in Start' -Group 'Start and taskbar' -Risk 'Medium' -Desc 'Turns on the Windows feature flag that stops the newest Start menu from loading web content.' -Note 'This does nothing on builds without that flag. Restart Explorer to see the change.' -Reg @(
+        @{ Path = 'HKLM:\SYSTEM\CurrentControlSet\Control\FeatureManagement\Overrides\8\1694661260'; Name = 'EnabledState'; Value = 1 }
+    )
+
+    New-RegTweak -Id 'debloat-alt-tab-tabs' -Name 'Hide browser tabs in Alt+Tab' -Group 'Start and taskbar' -Desc 'Alt+Tab shows one window per app instead of every open browser tab.' -Reg @(
+        @{ Path = 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced'; Name = 'MultiTaskingAltTabFilter'; Value = 3 }
+    )
+
+    New-RegTweak -Id 'debloat-combine-mm-never' -Name 'Never combine buttons on other taskbars' -Group 'Start and taskbar' -Desc 'Keeps a separate button with a label for every window on secondary monitors.' -Note 'The main taskbar has its own card, "Never combine taskbar buttons".' -Reg @(
+        @{ Path = 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced'; Name = 'MMTaskbarGlomLevel'; Value = 2; Original = 0 }
+    )
+
+    New-RegTweak -Id 'debloat-battery-percent' -Name 'Show the battery percentage in the tray' -Group 'Start and taskbar' -Desc 'Shows a number next to the battery icon instead of only the icon.' -Reg @(
+        @{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'; Name = 'IsBatteryPercentageEnabled'; Value = 1 }
+    )
+
+    New-Tweak -Id 'debloat-gamebar' -Name 'Stop Game Bar from opening for a controller' -Cat 'Debloat' -Group 'Gaming' -Risk 'Medium' -Desc 'Stops the controller shortcut from opening Game Bar and stops the Game Bar popup links from starting it.' -Note 'Game Bar can still be opened with Win+G. Undo puts the links back.' -Detect {
+        (Get-RegValue 'HKCU:\SOFTWARE\Microsoft\GameBar' 'UseNexusForGameBarEnabled') -eq 0 -and
+        "$(Get-RegValue 'HKLM:\SOFTWARE\Classes\ms-gamebar\shell\open\command' '(default)')" -eq '%SystemRoot%/System32/systray.exe'
+    } -Apply {
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\GameBar' 'UseNexusForGameBarEnabled' 0
+        foreach ($n in 'ms-gamebar', 'ms-gamebarservices') {
+            $root = "HKLM:\SOFTWARE\Classes\$n"
+            New-RegKey -Path $root -Default "URL:$n"
+            Set-RegValue $root 'URL Protocol' '' -Kind String
+            Set-RegValue $root 'NoOpenWith' '' -Kind String
+            New-RegKey -Path (Join-Path $root 'shell\open\command') -Default '%SystemRoot%/System32/systray.exe'
+        }
+        Write-Log 'Game Bar popup links point at systray.exe.'
+    } -Undo {
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\GameBar' 'UseNexusForGameBarEnabled' 1
+        foreach ($n in 'ms-gamebar', 'ms-gamebarservices') {
+            $root = "HKLM:\SOFTWARE\Classes\$n"
+            New-RegKey -Path $root -Default "URL:$n"
+            Set-RegValue $root 'URL Protocol' '' -Kind String
+            Remove-RegValue $root 'NoOpenWith'
+            Remove-RegKey (Join-Path $root 'shell\open\command')
+        }
+    }
+
+    New-Tweak -Id 'debloat-hide-3d-objects' -Name 'Hide the 3D Objects folder' -Cat 'Debloat' -Group 'Explorer' -Desc 'Removes the 3D Objects folder from This PC for all users. The folder and its files are not deleted.' -Detect {
+        Test-RegKeyAbsent @(
+            'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\MyComputer\NameSpace\{0DB7E03F-FC29-4DC6-9020-FF41B59E513A}'
+            'HKLM:\SOFTWARE\Wow6432Node\Microsoft\Windows\CurrentVersion\Explorer\MyComputer\NameSpace\{0DB7E03F-FC29-4DC6-9020-FF41B59E513A}'
+        )
+    } -Apply {
+        foreach ($k in @(
+            'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\MyComputer\NameSpace\{0DB7E03F-FC29-4DC6-9020-FF41B59E513A}'
+            'HKLM:\SOFTWARE\Wow6432Node\Microsoft\Windows\CurrentVersion\Explorer\MyComputer\NameSpace\{0DB7E03F-FC29-4DC6-9020-FF41B59E513A}'
+        )) { Remove-RegKey $k }
+        Write-Log 'The 3D Objects folder is hidden.'
+    } -Undo {
+        foreach ($k in @(
+            'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\MyComputer\NameSpace\{0DB7E03F-FC29-4DC6-9020-FF41B59E513A}'
+            'HKLM:\SOFTWARE\Wow6432Node\Microsoft\Windows\CurrentVersion\Explorer\MyComputer\NameSpace\{0DB7E03F-FC29-4DC6-9020-FF41B59E513A}'
+        )) { New-RegKey $k }
+    }
+
+    New-Tweak -Id 'debloat-hide-music' -Name 'Hide the Music folder' -Cat 'Debloat' -Group 'Explorer' -Desc 'Removes the Music folder from This PC for all users. The folder and its files are not deleted.' -Detect {
+        Test-RegKeyAbsent @(
+            'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\MyComputer\NameSpace\{3dfdf296-dbec-4fb4-81d1-6a3438bcf4de}'
+            'HKLM:\SOFTWARE\Wow6432Node\Microsoft\Windows\CurrentVersion\Explorer\MyComputer\NameSpace\{3dfdf296-dbec-4fb4-81d1-6a3438bcf4de}'
+        )
+    } -Apply {
+        foreach ($k in @(
+            'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\MyComputer\NameSpace\{3dfdf296-dbec-4fb4-81d1-6a3438bcf4de}'
+            'HKLM:\SOFTWARE\Wow6432Node\Microsoft\Windows\CurrentVersion\Explorer\MyComputer\NameSpace\{3dfdf296-dbec-4fb4-81d1-6a3438bcf4de}'
+        )) { Remove-RegKey $k }
+        Write-Log 'The Music folder is hidden.'
+    } -Undo {
+        $k64 = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\MyComputer\NameSpace\{3dfdf296-dbec-4fb4-81d1-6a3438bcf4de}'
+        New-RegKey $k64 -Default 'CLSID_ThisPCLocalMusicRegFolder'
+        Set-RegValue $k64 'HiddenByDefault' 1
+        New-RegKey 'HKLM:\SOFTWARE\Wow6432Node\Microsoft\Windows\CurrentVersion\Explorer\MyComputer\NameSpace\{3dfdf296-dbec-4fb4-81d1-6a3438bcf4de}'
+    }
+
+    New-Tweak -Id 'debloat-hide-duplicate-drives' -Name 'Hide duplicate removable drives' -Cat 'Debloat' -Group 'Explorer' -Desc 'Stops the same USB drive from appearing twice in the Explorer sidebar.' -Detect {
+        Test-RegKeyAbsent 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Desktop\NameSpace\DelegateFolders\{F5FB2C77-0E2F-4A16-A381-3E560C68BC83}'
+    } -Apply {
+        Remove-RegKey 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Desktop\NameSpace\DelegateFolders\{F5FB2C77-0E2F-4A16-A381-3E560C68BC83}'
+    } -Undo {
+        New-RegKey 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Desktop\NameSpace\DelegateFolders\{F5FB2C77-0E2F-4A16-A381-3E560C68BC83}' -Default 'Removable Drives'
+    }
+
+    New-Tweak -Id 'debloat-context-library' -Name 'Remove Include in library from the right-click menu' -Cat 'Debloat' -Group 'Explorer' -Desc 'Takes the Include in library entry out of the folder right-click menu.' -Detect {
+        Test-RegKeyAbsent 'HKLM:\SOFTWARE\Classes\Folder\ShellEx\ContextMenuHandlers\Library Location'
+    } -Apply {
+        Remove-RegKey 'HKLM:\SOFTWARE\Classes\Folder\ShellEx\ContextMenuHandlers\Library Location'
+    } -Undo {
+        New-RegKey 'HKLM:\SOFTWARE\Classes\Folder\ShellEx\ContextMenuHandlers\Library Location' -Default '{3dad6c5d-2167-4cae-9914-f99e41c12cfa}'
+    }
+
+    New-Tweak -Id 'debloat-context-sharing' -Name 'Remove Give access to from the right-click menu' -Cat 'Debloat' -Group 'Explorer' -Desc 'Takes the Give access to entry out of the right-click menu for files, folders and drives.' -Detect {
+        Test-RegKeyAbsent @(
+            'HKLM:\SOFTWARE\Classes\*\shellex\ContextMenuHandlers\Sharing'
+            'HKLM:\SOFTWARE\Classes\Directory\Background\shellex\ContextMenuHandlers\Sharing'
+            'HKLM:\SOFTWARE\Classes\Directory\shellex\ContextMenuHandlers\Sharing'
+            'HKLM:\SOFTWARE\Classes\Drive\shellex\ContextMenuHandlers\Sharing'
+            'HKLM:\SOFTWARE\Classes\LibraryFolder\background\shellex\ContextMenuHandlers\Sharing'
+            'HKLM:\SOFTWARE\Classes\UserLibraryFolder\shellex\ContextMenuHandlers\Sharing'
+        )
+    } -Apply {
+        foreach ($k in @(
+            'HKLM:\SOFTWARE\Classes\*\shellex\ContextMenuHandlers\Sharing'
+            'HKLM:\SOFTWARE\Classes\Directory\Background\shellex\ContextMenuHandlers\Sharing'
+            'HKLM:\SOFTWARE\Classes\Directory\shellex\ContextMenuHandlers\Sharing'
+            'HKLM:\SOFTWARE\Classes\Drive\shellex\ContextMenuHandlers\Sharing'
+            'HKLM:\SOFTWARE\Classes\LibraryFolder\background\shellex\ContextMenuHandlers\Sharing'
+            'HKLM:\SOFTWARE\Classes\UserLibraryFolder\shellex\ContextMenuHandlers\Sharing'
+        )) { Remove-RegKey $k }
+        Write-Log 'The Give access to menu entry is removed.'
+    } -Undo {
+        foreach ($k in @(
+            'HKLM:\SOFTWARE\Classes\*\shellex\ContextMenuHandlers\Sharing'
+            'HKLM:\SOFTWARE\Classes\Directory\Background\shellex\ContextMenuHandlers\Sharing'
+            'HKLM:\SOFTWARE\Classes\Directory\shellex\ContextMenuHandlers\Sharing'
+            'HKLM:\SOFTWARE\Classes\Drive\shellex\ContextMenuHandlers\Sharing'
+            'HKLM:\SOFTWARE\Classes\LibraryFolder\background\shellex\ContextMenuHandlers\Sharing'
+            'HKLM:\SOFTWARE\Classes\UserLibraryFolder\shellex\ContextMenuHandlers\Sharing'
+        )) { New-RegKey $k -Default '{f81e9010-6ea4-11ce-a7ff-00aa003ca9f6}' }
+    }
+
+    New-Tweak -Id 'debloat-context-share' -Name 'Remove Share from the right-click menu' -Cat 'Debloat' -Group 'Explorer' -Desc 'Takes the Share entry out of the file right-click menu.' -Detect {
+        Test-RegKeyAbsent 'HKLM:\SOFTWARE\Classes\*\shellex\ContextMenuHandlers\ModernSharing'
+    } -Apply {
+        Remove-RegKey 'HKLM:\SOFTWARE\Classes\*\shellex\ContextMenuHandlers\ModernSharing'
+    } -Undo {
+        New-RegKey 'HKLM:\SOFTWARE\Classes\*\shellex\ContextMenuHandlers\ModernSharing' -Default '{e2bf9676-5f8f-435c-97eb-11607a5bedf7}'
+    }
+
+    New-RegTweak -Id 'debloat-hide-drive-letters' -Name 'Hide drive letters in Explorer' -Group 'Explorer' -Desc 'Shows drive names without the letter before them. The drives still work.' -Reg @(
+        @{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer'; Name = 'ShowDriveLettersFirst'; Value = 2; Original = 0 }
+    )
+
+    New-RegTweak -Id 'debloat-dark-mode' -Name 'Use dark mode for Windows' -Group 'Appearance' -Desc 'Turns on dark mode for Windows and for apps that follow the Windows theme.' -Reg @(
+        @{ Path = 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Themes\Personalize'; Name = 'AppsUseLightTheme'; Value = 0; Original = 1 }
+        @{ Path = 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Themes\Personalize'; Name = 'SystemUsesLightTheme'; Value = 0; Original = 1 }
+    )
+
+    New-RegTweak -Id 'debloat-scrollbars' -Name 'Always show scrollbars' -Group 'Appearance' -Desc 'Stops Windows from hiding scrollbars when you do not use them.' -Reg @(
+        @{ Path = 'HKCU:\Control Panel\Accessibility'; Name = 'DynamicScrollbars'; Value = 0; Original = 1 }
+    )
+
+    New-RegTweak -Id 'debloat-utc-clock' -Name 'Store the clock in UTC' -Group 'Updates and system' -Risk 'Medium' -Desc 'Makes Windows keep the hardware clock in UTC so a Linux install on the same PC shows the correct time.' -Note 'Only useful on a PC that also runs Linux. Windows still shows your local time.' -Reg @(
+        @{ Path = 'HKLM:\SYSTEM\CurrentControlSet\Control\TimeZoneInformation'; Name = 'RealTimeIsUniversal'; Value = 1; Kind = 'QWord'; Original = 0 }
+    )
+
+    New-RegTweak -Id 'debloat-unsigned-rdp' -Name 'Stop the unsigned RDP warning' -Group 'Updates and system' -Risk 'Medium' -Desc 'Stops the warning that appears when you open a Remote Desktop file from an unknown publisher.' -Note 'Only do this for RDP files that you trust.' -Reg @(
+        @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services\Client'; Name = 'RedirectionWarningDialogVersion'; Value = 1 }
+        @{ Path = 'HKCU:\SOFTWARE\Microsoft\Terminal Server Client'; Name = 'RdpLaunchConsentAccepted'; Value = 1 }
+    )
+
+    New-RegTweak -Id 'debloat-detailed-bsod' -Name 'Show details on a blue screen' -Group 'Updates and system' -Desc 'Shows the stop code and the failing driver on a blue screen instead of only the sad face.' -Reg @(
+        @{ Path = 'HKLM:\SYSTEM\CurrentControlSet\Control\CrashControl'; Name = 'DisplayParameters'; Value = 1; Original = 0 }
+        @{ Path = 'HKLM:\SYSTEM\CurrentControlSet\Control\CrashControl'; Name = 'DisableEmoticon'; Value = 1; Original = 0 }
+    )
+
+    New-RegTweak -Id 'debloat-verbose-logon' -Name 'Show detailed startup messages' -Group 'Updates and system' -Risk 'Medium' -Desc 'Shows each startup and shutdown step instead of only the spinning circle.' -Note 'This does not speed up the start. It only shows what Windows is doing.' -Reg @(
+        @{ Path = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'; Name = 'VerboseStatus'; Value = 1; Original = 0 }
+    )
+
+    New-RegTweak -Id 'debloat-numlock' -Name 'Turn Num Lock on at startup' -Group 'Updates and system' -Desc 'Sets Num Lock on for the current user and for new users.' -Reg @(
+        @{ Path = 'HKCU:\Control Panel\Keyboard'; Name = 'InitialKeyboardIndicators'; Value = '2'; Kind = 'String'; Original = '0' }
+        @{ Path = 'HKU:\.Default\Control Panel\Keyboard'; Name = 'InitialKeyboardIndicators'; Value = '2'; Kind = 'String'; Original = '0' }
+    )
+
+    New-Tweak -Id 'debloat-winutil-services' -Name 'Stop Offline Files, Internet Sharing and Storage Service' -Cat 'Debloat' -Group 'Updates and system' -Risk 'Medium' -Desc 'Turns off Offline Files and Internet Connection Sharing, and sets the Storage Service to manual.' -Note 'Mobile hotspot and Offline Files stop working. Normal file sharing still works.' -Detect {
+        (Get-SvcStart 'CscService') -eq 'Disabled' -and (Get-SvcStart 'SharedAccess') -eq 'Disabled'
+    } -Apply {
+        foreach ($s in 'CscService', 'SharedAccess') { Set-Svc -Name $s -StartupType Disabled -Stop }
+        Set-Svc -Name 'StorSvc' -StartupType Manual
+        Write-Log 'Offline Files and Internet Connection Sharing are off.'
+    } -Undo {
+        Set-Svc -Name 'CscService' -StartupType Manual
+        Set-Svc -Name 'SharedAccess' -StartupType Automatic
+        Set-Svc -Name 'StorSvc' -StartupType Automatic
+    }
+
+    New-Tweak -Id 'debloat-razer-block' -Name 'Block Razer software installs' -Cat 'Debloat' -Group 'Vendor apps' -Risk 'Medium' -Desc 'Denies write access to the Razer installer folder and stops device co-installers, so Windows cannot add Razer software.' -Note 'Razer hardware still works without the software. This also stops automatic driver search from Windows Update.' -Detect {
+        Test-FolderDeny (Join-Path $env:SystemRoot 'Installer\Razer') -and
+        (Get-RegValue 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\DriverSearching' 'SearchOrderConfig') -eq 0 -and
+        (Get-RegValue 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Device Installer' 'DisableCoInstallers') -eq 1
+    } -Apply {
+        $path = Join-Path $env:SystemRoot 'Installer\Razer'
+        Set-FolderDeny $path
+        Set-RegValue 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\DriverSearching' 'SearchOrderConfig' 0
+        Set-RegValue 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Device Installer' 'DisableCoInstallers' 1
+        Write-Log 'Razer installs are blocked.'
+    } -Undo {
+        $path = Join-Path $env:SystemRoot 'Installer\Razer'
+        Set-FolderDeny $path -Remove
+        Set-RegValue 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\DriverSearching' 'SearchOrderConfig' 1
+        Set-RegValue 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Device Installer' 'DisableCoInstallers' 0
+    }
+
+    New-Tweak -Id 'debloat-logi-block' -Name 'Block the Logitech Download Assistant' -Cat 'Debloat' -Group 'Vendor apps' -Risk 'Medium' -Desc 'Stops the Logitech Download Assistant process and denies write access to its folder, so Windows Update cannot reinstall it.' -Note 'Logitech hardware still works without the assistant.' -Detect {
+        $base = if ($env:ProgramW6432) { $env:ProgramW6432 } else { $env:ProgramFiles }
+        Test-FolderDeny (Join-Path $base 'LogiDownloadAssistant')
+    } -Apply {
+        Get-Process -Name 'logi_download_assistant' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        $base = if ($env:ProgramW6432) { $env:ProgramW6432 } else { $env:ProgramFiles }
+        Set-FolderDeny (Join-Path $base 'LogiDownloadAssistant')
+        Write-Log 'Logitech Download Assistant installs are blocked.'
+    } -Undo {
+        $base = if ($env:ProgramW6432) { $env:ProgramW6432 } else { $env:ProgramFiles }
+        Set-FolderDeny (Join-Path $base 'LogiDownloadAssistant') -Remove
     }
 
 )
@@ -2650,6 +3040,9 @@ function Invoke-SelfTest {
             if (-not $t.Detect) { Write-Host "FAIL: $($t.Id) has no Detect block" -ForegroundColor Red; $fail++ }
             if (-not $t.Undo) { Write-Host "FAIL: $($t.Id) has no Undo block" -ForegroundColor Red; $fail++ }
         }
+    }
+    foreach ($g in @($script:Tweaks | Where-Object { $_.Cat -eq 'Debloat' } | ForEach-Object { $_.Group } | Sort-Object -Unique)) {
+        if ($script:DebloatGroupOrder -notcontains $g) { Write-Host "FAIL: Debloat group '$g' has no display rank" -ForegroundColor Red; $fail++ }
     }
     $gids = @{}
     foreach ($o in $script:GameOptions) {
@@ -4037,6 +4430,15 @@ function Show-List-Core {
 
         $items = @($script:Tweaks | Where-Object { $_.Cat -eq $cat })
         if ($items.Count -eq 0) { continue }
+        if ($items[0].Cat -eq 'Debloat') {
+            # New items sit at the end of the tweak table. Show them in their
+            # proper group so the tab reads in one fixed order.
+            $rank = @{}
+            for ($i = 0; $i -lt $script:DebloatGroupOrder.Count; $i++) { $rank[$script:DebloatGroupOrder[$i]] = $i }
+            $pos = @{}
+            for ($i = 0; $i -lt $script:Tweaks.Count; $i++) { $pos[$script:Tweaks[$i].Id] = $i }
+            $items = @($items | Sort-Object -Property @{ Expression = { if ($rank.ContainsKey([string]$_.Group)) { $rank[[string]$_.Group] } else { 99 } } }, @{ Expression = { $pos[$_.Id] } })
+        }
 
         Prepare-ListState $items
         Queue-ListEntry -Kind 'header' -Value $cat -Count $items.Count

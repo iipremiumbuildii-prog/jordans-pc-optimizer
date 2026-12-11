@@ -4,6 +4,8 @@ A Windows tweak and network panel in one PowerShell file. Warm graphite, safety 
 numbers. Every change is a checkbox with a consequence written next to it, and a tag when it can
 misbehave on some PCs.
 
+For a Mac, use the separate [macOS tool](#macos). The Windows app does not run on macOS.
+
 ## No downloads
 
 The app is one PowerShell file. It downloads nothing: no updates, no cover art, no dependencies.
@@ -29,6 +31,33 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 
 The installer copies the files in that folder. It downloads nothing. To remove the command and
 the copy, run the same `install.ps1 -Uninstall` from that folder.
+
+## macOS
+
+The Windows app does not run on macOS. This repository also has a separate command-line tool for
+macOS: `mac/optimize-mac.sh`. It changes six groups of privacy and cleanup settings, keeps the old
+values, and can put them back. It downloads nothing and sends nothing.
+
+It needs macOS 11 or later, Terminal, and an administrator account.
+
+Download the script and run it:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/iipremiumbuildii-prog/jordans-pc-optimizer/refs/heads/main/mac/optimize-mac.sh -o optimize-mac.sh
+bash optimize-mac.sh
+```
+
+The menu applies all tweaks, undoes all tweaks, or shows the status. For a script:
+
+```sh
+bash optimize-mac.sh --status
+bash optimize-mac.sh --apply --yes
+bash optimize-mac.sh --undo --yes
+```
+
+The script asks for your password once for the two system analytics settings. It stores the old
+values in `~/.jordans-mac-optimizer/backup.tsv`. The full list, the undo rules and the safety notes
+are in [mac/README.md](mac/README.md).
 
 ## One command
 
@@ -116,7 +145,7 @@ it. Ctrl+Enter applies the ticked changes. F5 rescans. Esc clears the search or 
 | All changes | every Windows change, grouped, with a count per group |
 | System | power plan, Game DVR, Game Mode, hiberfil, Fast Startup, MMCSS game task, mouse acceleration, GPU scheduling |
 | Privacy | telemetry, ad ID, Start suggestions, location, Copilot, Recall, lock screen ads, Defender samples, reporting tasks |
-| Debloat | remove installed Store apps, 38 settings from Win11Debloat and WinUtil: ads, AI, taskbar, Explorer, updates, Edge and Brave, one-way removals |
+| Debloat | remove installed Store apps, 62 settings from Win11Debloat and WinUtil: ads, AI, taskbar, Explorer, appearance, updates, Edge, Brave, Razer and Logitech, one-way removals |
 | Network | Cloudflare DNS and DoH, QoS reserve, TCP tuning, LLMNR, Teredo, low-latency NIC, IP renew, full reset |
 | Games | one page per installed game, with real cover art, a speed slider and 9 Windows options |
 | Ping lab | six targets, ten pings, jitter and loss, sparkline per target, DNS race, MTU find and apply, trace route |
@@ -124,7 +153,7 @@ it. Ctrl+Enter applies the ticked changes. F5 rescans. Esc clears the search or 
 | Registry | shutdown wait, app timeouts, NTFS last access and 8.3 names, long paths, icon cache, MPO, timer requests |
 | Maintenance | flush DNS, temp files, recycle bin, standby purge, shader caches, dumps, SSD trim, restore point |
 
-139 Windows changes. With 15 games found that is 274 tick boxes. The Debloat tab also lists every installed app from the Win11Debloat and WinUtil removal lists.
+163 Windows changes. With 15 games found that is 298 tick boxes. The Debloat tab also lists every installed app from the Win11Debloat and WinUtil removal lists.
 
 ## Games
 
@@ -154,29 +183,79 @@ These are Windows settings. The graphics options inside a game are not touched.
 ## Debloat
 
 One panel lists every app that is installed on this PC and appears in the Win11Debloat or WinUtil
-removal lists, 163 app IDs in total. Tick apps and press **Remove**. The app asks once, then
+removal lists, plus four extra IDs (Edge, two PC Manager aliases and one device entry), 165 in total. Tick apps and press **Remove**. The app asks once, then
 removes each app for your user and for new users. Removal is permanent and cannot be undone
 offline. **Tick safe apps** selects the ones both tools mark as safe. The Store can install an app
 again, but that needs a download.
 
-The rest of the tab is grouped settings taken from both tools:
+The rest of the tab is 62 grouped settings taken from both tools:
 
 - Ads and suggestions: notifications, Microsoft 365 promo, Start Recommended, All Apps, the phone
-  panel, the Settings home page, desktop Spotlight, Find My Device.
+  panel, the Settings home page, desktop Spotlight, Find My Device, promoted app installs, lock
+  screen tips.
 - AI: Copilot in Edge, Gemini in Chrome, Paint and Notepad AI, the AI Fabric service, and a
   one-way removal of the Windows AI apps and Recall.
 - Start and taskbar: left align, hide search, never combine, End Task, last active click, the older
-  Start layout.
-- Explorer: hidden files, Home, Gallery and OneDrive entries, snap layouts, Storage Sense, network
-  in Modern Standby.
+  Start layout, the Start web content flag, browser tabs in Alt+Tab, combining on other taskbars,
+  the battery percentage.
+- Gaming: the controller Game Bar shortcut and the Game Bar popup links.
+- Explorer: hidden files, Home, Gallery, OneDrive, 3D Objects and Music entries, duplicate drives,
+  the library and sharing menu entries, drive letters, snap layouts, Storage Sense, network in
+  Modern Standby.
+- Appearance: dark mode, always show scrollbars.
 - Updates and system: update ASAP, device companion apps, firmware apps at boot, reserved storage,
-  svchost splitting, automatic BitLocker, IPv4 preference.
-- Vendor apps: Edge debloat, Brave debloat.
+  svchost splitting, automatic BitLocker, IPv4 preference, UTC clock, unsigned RDP warning, blue
+  screen details, detailed startup, Num Lock, Offline Files and Internet Sharing.
+- Vendor apps: Edge debloat, Brave debloat, the Razer block, the Logitech Download Assistant block.
 - Big removals: Edge and OneDrive, one-way, with a note about what stops working.
 
 Most cards detect and undo like every other setting. The one-way cards say **Run now** and cannot
-be undone offline. WinUtil's install list, winget and Chocolatey entries and its Adobe hosts-file
-download are not included, because this app downloads nothing.
+be undone offline.
+
+### Coverage audit
+
+Checked on 11 December 2026 against Win11Debloat 2026.12.09 (105 features, 160 app IDs) and the
+WinUtil configuration (69 tweaks, 33 features, 34 app entries). The two tables below name every
+source item that is not a Debloat card.
+
+**Covered by another tab.** These source items are in the app but not on the Debloat tab:
+
+| Win11Debloat or WinUtil item | Where it is |
+|---|---|
+| Telemetry, ad ID, location, activity history, delivery uploads | Privacy: telemetry, ad-id, location-off, activity-history, delivery-opt |
+| Suggestions, Bing web results, Copilot, Recall, ClickToDo (deprecated) | Privacy: suggestions, web-search, copilot-off, recall-off |
+| Hibernation | System: hibernate-off |
+| Lock screen tips, skip the lock screen | Debloat: lockscreen-tips; Visual: no-lock-screen |
+| Display performance preset | System: visual-fx |
+| DVR, fast startup, startup delay, search indexing, background apps, task view | System: game-dvr, fast-startup-off, startup-delay, search-index-off, background-apps-off, taskview-off |
+| Widgets button and widget packages | System: widgets-off removes the button; the app panel on this tab removes the packages |
+| File extensions, animations, transparency, classic menu, chat | Visual: file-extensions, min-animate-off, transparency-off, classic-menu, chat-off |
+| Mouse acceleration, sticky keys, game mode | System: mouse-accel-off, sticky-keys-off, game-mode-on |
+| Driver updates, update restarts, long paths, MPO | Registry: update-no-drivers, update-no-reboot, long-paths, mpo-off |
+| IPv6, Teredo, DNS, ultimate performance plan | Network and System |
+| Temp files, disk cleanup, restore point | Maintenance |
+| App removal, including HP and gaming apps; the custom `-Apps` file | The app panel on this tab (it shows the apps that are installed) |
+
+**Not added, and why.**
+
+| Source item | Why not |
+|---|---|
+| Search box, search icon, search icon and label; combine always and when full; multi-monitor combine always and when full; multi-monitor taskbar modes; Start All Apps category, grid and list; Explorer start at Home, Downloads or OneDrive; drive letter order; 3, 5 or 20 Alt+Tab tabs; desktop Spotlight on; all folders under This PC | These are the other value of one registry switch that an existing card already owns. A second tick box would fight the first. Undo returns the Windows default. The debloat direction of each set is on the tab: hide search, never combine, hide the All Apps list, start at This PC, hide drive letters, hide browser tabs, Spotlight off. |
+| Clear Start, Clear Start for all users | Deletes your pinned Start layout. That is personal data loss, not a debloat. |
+| Replace Start, Replace Start for all users | Needs a Start layout XML file that you choose. The app has no file picker. |
+| Store search suggestions (both tools) | Both tools edit the Store database or lock its files with ACLs. A Store update can break it, and it is app data, not a Windows setting. |
+| Sandbox, WSL, .NET, Hyper-V, NFS, legacy media, legacy recovery, winget install, SSH server, PowerShell profile, autologin | Installs an optional Windows feature or tool. These need Windows Update or a download, and a restart. |
+| Windows Update fix, network reset, DISM repair, winget fix, NTP pool, registry backup | Repairs or scheduled maintenance, not debloat settings. Network reset and DISM cleanup are on other tabs. |
+| BitLocker off | Decrypts the whole drive and can take hours. The tab keeps the safe part: stop automatic encryption. |
+| S3 sleep | Needs bcdedit and a reboot, and can stop sleep from working on some laptops. |
+| Explorer auto-discovery reset | Deletes every saved folder view. A repair, not a debloat. |
+| New Outlook on, login blur on | Turns a feature on. The Debloat tab only turns things off. |
+| OOSU10 button, Adobe hosts block | Downloads a file. The app downloads nothing. |
+| Legacy control panels, install feature button | Shortcuts to Windows tools, not settings. |
+| WinUtil install list, winget and Chocolatey entries | Installs software. The app installs nothing. |
+
+These tables name every source item that is not a Debloat card. No source feature is missing
+without a reason above.
 
 ## Ping lab
 
@@ -230,6 +309,8 @@ edits or interrupt-affinity edits. Those need a benchmark per PC and a recovery 
 The Debloat tab does not install apps or run WinUtil's install list, its winget or Chocolatey
 entries, or anything that downloads a file. It covers the removal lists and the debloat settings
 from both tools. WinUtil's Adobe hosts-file block is left out because it downloads a hosts file.
+It also does not edit the Store database, decrypt BitLocker, reset your Start layout or install an
+optional Windows feature; the coverage audit gives the reason for each.
 
 ## Developer checks
 
