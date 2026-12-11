@@ -13,8 +13,8 @@ irm https://raw.githubusercontent.com/iipremiumbuildii-prog/jordans-pc-optimizer
 ```
 
 This downloads the app from the public repository, installs it for your user, adds the `jpo`
-command, and opens the window. After that, `jpo` opens it again from any terminal. The installer and
-the app are plain text; read either one in the repository before you run it.
+command, and opens the window. If the app is already open, the command brings that window to the
+front. The installer and the app are plain text; read either one in the repository before you run it.
 
 The app changes Windows settings. It comes with no warranty. Use it at your own risk.
 
@@ -43,12 +43,12 @@ This part is for a copy of the project folder. Install it once, then type one co
 
 ```
 powershell -ExecutionPolicy Bypass -File .\install.ps1
-jpo
 ```
 
-`jpo` starts the app and returns your terminal at once. Windows shows the administrator prompt, then
-the app window. The scan takes about 7 seconds on this PC, so the window appears after that.
-`jpo -NoElevate` opens it without the prompt, for looking only.
+The installer opens the app when it finishes. After that, `jpo` opens it again from any terminal.
+Both return your terminal at once. Windows shows the administrator prompt, then the app window. The
+scan takes about 7 seconds on this PC, so the window appears after that. `jpo -NoElevate` opens it
+without the prompt, for looking only.
 
 If Windows Script Host is turned off on a managed PC, run `Start Jordans PC Optimizer.cmd` in the
 installed folder instead.

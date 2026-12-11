@@ -118,23 +118,32 @@ shell.Run cmd, 0, False
     }
 
     $onPath = ($env:PATH -split ';' | Where-Object { $_.TrimEnd('\') -ieq $shimDir.TrimEnd('\') }).Count -gt 0
-    $alreadyOpen = @(Get-Process -Name powershell -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -eq 'Jordans PC Optimizer' }).Count -gt 0
+    $openWindow = Get-Process -Name powershell -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -eq 'Jordans PC Optimizer' } | Select-Object -First 1
     Write-Host ''
     Write-Host 'Jordans PC Optimizer is installed for this user.'
     Write-Host "  App:     $installDir\PcOptimizer.ps1"
     Write-Host "  Command: $shim"
     Write-Host ''
-    if ($alreadyOpen) {
-        Write-Host 'The app is already open. Type jpo in any terminal to open it again.'
+    if ($openWindow) {
+        try {
+            if (-not ('JpoFocus' -as [type])) {
+                Add-Type -Name Focus -Namespace Jpo -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd); [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);'
+            }
+            [void][Jpo.Focus]::ShowWindowAsync($openWindow.MainWindowHandle, 9)
+            [void][Jpo.Focus]::SetForegroundWindow($openWindow.MainWindowHandle)
+            Write-Host 'The app was already open, so it is in front now.'
+        } catch {
+            Write-Host 'The app is already open.'
+        }
     } else {
-        Write-Host 'Opening the app now. After this, type jpo in any terminal to open it again.'
         try {
             Start-Process -FilePath (Join-Path $env:WINDIR 'System32\wscript.exe') -ArgumentList ('"{0}"' -f $shim) | Out-Null
+            Write-Host 'The app is opening now.'
         } catch {
             Write-Host 'Could not start it. Type jpo in a new terminal.'
         }
     }
-    Write-Host ''
+    Write-Host 'Next time, jpo opens it again from any terminal.'
     Write-Host 'The window opens after the administrator prompt. jpo -NoElevate skips that prompt.'
     Write-Host "If Windows Script Host is turned off on this PC, use $installDir\Start Jordans PC Optimizer.cmd instead."
     if (-not $onPath) {
