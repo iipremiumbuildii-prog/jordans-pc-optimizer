@@ -2132,6 +2132,39 @@ function Invoke-SelfTest {
         Write-Host "FAIL: XAML did not parse: $($_.Exception.Message)" -ForegroundColor Red
         $fail++
     }
+    # Check the app source, but leave out this test block so its own examples do not match.
+    $pattern = '(?i)\b(?:irm|iwr|curl|wget|bitsadmin|certutil|Invoke-WebRequest|Invoke-RestMethod|Start-BitsTransfer|DownloadString|DownloadFile|WebClient|HttpClient|WebRequest|HttpWebRequest)\b'
+    $src = Get-Content -LiteralPath $PSCommandPath -Raw
+    $selfStart = $src.IndexOf('# ---------------------------------------------------------------- self test')
+    $bootStart = $src.LastIndexOf('# ---------------------------------------------------------------- boot')
+    if ($selfStart -lt 0 -or $bootStart -le $selfStart) {
+        Write-Host 'FAIL: cannot find the markers for the download check' -ForegroundColor Red
+        $fail++
+    } else {
+        $scan = $src.Substring(0, $selfStart) + $src.Substring($bootStart)
+        $found = @([regex]::Matches($scan, $pattern) | ForEach-Object { $_.Value } | Sort-Object -Unique)
+        if ($found.Count -gt 0) {
+            Write-Host ("FAIL: download code found: {0}" -f ($found -join ', ')) -ForegroundColor Red
+            $fail++
+        } else {
+            Write-Host 'Downloads: none in the app code.'
+        }
+    }
+    # Prove the pattern catches the usual commands and leaves a plain word alone.
+    $fixtures = @(
+        @{ Text = 'irm https://example.com/x'; Want = $true }
+        @{ Text = 'Invoke-WebRequest -Uri x'; Want = $true }
+        @{ Text = 'curl.exe -o x https://example.com/x'; Want = $true }
+        @{ Text = 'certutil -urlcache -f https://example.com/x x'; Want = $true }
+        @{ Text = "New-Object Net.WebClient"; Want = $true }
+        @{ Text = 'Write-Host "The download is done."'; Want = $false }
+    )
+    foreach ($f in $fixtures) {
+        if ([bool]($f.Text -match $pattern) -ne $f.Want) {
+            Write-Host ("FAIL: download pattern is wrong for: {0}" -f $f.Text) -ForegroundColor Red
+            $fail++
+        }
+    }
     Write-Host ("Tweaks: {0} checked, {1} failure(s)." -f $script:Tweaks.Count, $fail) -ForegroundColor $(if ($fail) { 'Red' } else { 'Green' })
     return $fail
 }

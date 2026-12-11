@@ -4,7 +4,37 @@ A Windows tweak and network panel in one PowerShell file. Warm graphite, safety 
 numbers. Every change is a checkbox with a consequence written next to it, and a tag when it can
 misbehave on some PCs.
 
+## No downloads
+
+The app is one PowerShell file. It downloads nothing: no updates, no cover art, no dependencies.
+Cover art comes from the Steam cache on your PC and from the game's own icon. The app uses the
+network only when you start a network action: ping, DNS query, trace route, MTU check, DNS set,
+IP renew or network reset.
+
+Run it from a folder with no install and no network:
+
+```
+powershell -ExecutionPolicy Bypass -File .\PcOptimizer.ps1
+```
+
+To add the `jpo` command with no network at all, put `PcOptimizer.ps1` and `install.ps1` in one
+folder and run:
+
+```
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Offline
+```
+
+`-Offline` refuses to run if `PcOptimizer.ps1` is not in the same folder, so it can never fetch
+the app. To remove an offline install, run the same `install.ps1 -Uninstall` from that folder.
+
+The only download in this project is the optional web command below. Skip it for a zero-download
+setup.
+
 ## One command
+
+The optional web command below downloads the installer and then the app from the public repository,
+installs it for your user, adds the `jpo` command, and opens the window. Use it only when you want
+that download.
 
 In PowerShell on Windows 10 or 11:
 
@@ -12,10 +42,9 @@ In PowerShell on Windows 10 or 11:
 irm https://raw.githubusercontent.com/iipremiumbuildii-prog/jordans-pc-optimizer/refs/heads/main/install.ps1 | iex
 ```
 
-This downloads the app from the public repository, installs it for your user, adds the `jpo`
-command, and opens the window. If the app is already open, the command brings that window to the
-front. Running it again from the same folder does not start a second copy. The installer and the app
-are plain text; read either one in the repository before you run it.
+If the app is already open, the command brings that window to the front. Running it again from the
+same folder does not start a second copy. The installer and the app are plain text; read either one
+in the repository before you run it.
 
 The app changes Windows settings. It comes with no warranty. Use it at your own risk.
 

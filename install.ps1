@@ -7,6 +7,9 @@
     From a copy of this folder:
         powershell -ExecutionPolicy Bypass -File .\install.ps1
 
+    From a copy of this folder, with no network at all:
+        powershell -ExecutionPolicy Bypass -File .\install.ps1 -Offline
+
     Undo, either way:
         ... -Uninstall
 
@@ -15,7 +18,7 @@
     It starts the app hidden and detached, so the terminal returns at once.
 #>
 [CmdletBinding()]
-param([switch]$Uninstall)
+param([switch]$Uninstall, [switch]$Offline)
 
 & {
     $ErrorActionPreference = 'Stop'
@@ -56,6 +59,14 @@ param([switch]$Uninstall)
         if (Test-Path -LiteralPath $candidate) { $localApp = $candidate }
     }
 
+    if ($Offline -and -not $localApp) {
+        Write-Host ''
+        Write-Host 'Offline install needs PcOptimizer.ps1 in the same folder as install.ps1.'
+        Write-Host 'Copy both files into one folder, then run this command again.'
+        Write-Host ''
+        return
+    }
+
     $temp = Join-Path $env:TEMP ('jpo-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $temp -Force | Out-Null
     $app = $localApp
@@ -67,8 +78,6 @@ param([switch]$Uninstall)
             [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
             $app = Join-Path $temp 'PcOptimizer.ps1'
             Invoke-WebRequest -Uri "$rawBase/PcOptimizer.ps1" -OutFile $app -UseBasicParsing
-            $readme = Join-Path $temp 'README.md'
-            try { Invoke-WebRequest -Uri "$rawBase/README.md" -OutFile $readme -UseBasicParsing } catch { $readme = $null }
         } elseif (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'README.md')) {
             $readme = Join-Path $PSScriptRoot 'README.md'
         }
@@ -82,7 +91,11 @@ param([switch]$Uninstall)
         $newInstall = -not (Test-Path -LiteralPath $installDir)
         New-Item -ItemType Directory -Path $installDir -Force | Out-Null
         if ($changed) { Copy-Item -LiteralPath $app -Destination $installedApp -Force }
-        if ($readme) { Copy-Item -LiteralPath $readme -Destination (Join-Path $installDir 'README.md') -Force }
+        if ($readme) {
+            Copy-Item -LiteralPath $readme -Destination (Join-Path $installDir 'README.md') -Force
+        } else {
+            Set-Content -LiteralPath (Join-Path $installDir 'README.md') -Value 'See https://github.com/iipremiumbuildii-prog/jordans-pc-optimizer for the README.' -Encoding ASCII
+        }
 
         $launcher = @'
 @echo off
@@ -116,7 +129,8 @@ shell.Run cmd, 0, False
     } catch {
         Write-Host ''
         Write-Host ('Install failed: ' + $_.Exception.Message)
-        Write-Host 'Check your connection and the address, then try again.'
+        if ($Offline) { Write-Host 'Check the two files and the folder permissions, then try again.' }
+        else { Write-Host 'Check your connection and the address, then try again.' }
         Write-Host ''
         return
     } finally {
