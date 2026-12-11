@@ -3313,6 +3313,12 @@ if (-not $isAdmin -and -not $SmokeTest -and -not $FeatureTest -and -not $NoEleva
         if (-not $runFile) { throw 'The app text is not available, so it cannot ask for administrator rights.' }
         $relaunch = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', ('"{0}"' -f $runFile))
         if ($PSBoundParameters.ContainsKey('StartTab')) { $relaunch += @('-StartTab', $StartTab) }
+        # The one-line parent holds this lock. The elevated copy needs it, so hand it over first.
+        if ($script:InstanceMutex) {
+            try { [void]$script:InstanceMutex.ReleaseMutex() } catch { }
+            try { $script:InstanceMutex.Dispose() } catch { }
+            $script:InstanceMutex = $null
+        }
         Start-Process -FilePath 'powershell.exe' -Verb RunAs -ArgumentList $relaunch | Out-Null
         $global:LASTEXITCODE = 0
         if ($script:InMemory) { return }
@@ -3445,9 +3451,22 @@ function Update-PageHeader {
     elseif ($script:Filter -eq 'Ping') { $n = 0 }
     elseif ($script:Filter -eq 'All') { $n = $script:Tweaks.Count }
     else { $n = @($script:Tweaks | Where-Object { $_.Cat -eq $script:Filter }).Count }
+    if ($script:Filter -eq 'Apps') {
+        $script:SearchHint.Text = 'Search apps'
+        $script:SearchBox.ToolTip = 'Filter apps by name, group or package ID.'
+    } else {
+        $script:SearchHint.Text = 'Search settings'
+        $script:SearchBox.ToolTip = 'Filter changes by name or description. Ctrl+K opens the command palette.'
+    }
     $sub = ''
     if ($script:Filter -eq 'Apps') {
-        $sub = "$n apps in six groups. Winget installs only what you tick."
+        if ($script:Search) {
+            $m = @(Get-AppMatches).Count
+            $word = if ($m -eq 1) { 'app' } else { 'apps' }
+            $sub = ('{0} {1} for "{2}".' -f $m, $word, $script:Search)
+        } else {
+            $sub = "$n apps in nine groups. Winget installs only what you tick."
+        }
     } elseif ($script:Filter -eq 'Tuning') {
         $sub = 'NVIDIA GPU power and clocks. Everything resets when the app closes.'
     } elseif ($script:Search) {
@@ -5750,15 +5769,52 @@ function Show-Games {
 # ---------------------------------------------------------------- apps and live graph
 
 $script:AppCatalog = @(
+    [pscustomobject]@{ Group = 'AI'; Name = 'ChatGPT'; Id = 'OpenAI.ChatGPT'; Desc = 'OpenAI desktop app for chat, files and images.' }
+    [pscustomobject]@{ Group = 'AI'; Name = 'Claude'; Id = 'Anthropic.Claude'; Desc = 'Anthropic desktop app for Claude chats and files.' }
+    [pscustomobject]@{ Group = 'AI'; Name = 'Microsoft Copilot'; Id = 'Microsoft.Copilot'; Desc = 'Microsoft AI assistant for Windows and the web.' }
+    [pscustomobject]@{ Group = 'AI'; Name = 'Perplexity Comet'; Id = 'Perplexity.Comet'; Desc = 'Perplexity AI browser with cited answers and search.' }
+    [pscustomobject]@{ Group = 'AI'; Name = 'Ollama'; Id = 'Ollama.Ollama'; Desc = 'Run local models with a simple command and API.' }
+    [pscustomobject]@{ Group = 'AI'; Name = 'LM Studio'; Id = 'ElementLabs.LMStudio'; Desc = 'Desktop app to download and run local language models.' }
+    [pscustomobject]@{ Group = 'AI'; Name = 'GPT4All'; Id = 'nomic.gpt4all'; Desc = 'Private local chat with open models on your PC.' }
+    [pscustomobject]@{ Group = 'AI'; Name = 'Jan'; Id = 'Jan.Jan'; Desc = 'Open source desktop chat for local and remote models.' }
+    [pscustomobject]@{ Group = 'AI'; Name = 'Chatbox'; Id = 'Bin-Huang.Chatbox'; Desc = 'Desktop client for many AI model providers.' }
+    [pscustomobject]@{ Group = 'AI'; Name = 'Cherry Studio'; Id = 'kangfenmao.CherryStudio'; Desc = 'Desktop AI client for multiple providers and local models.' }
+    [pscustomobject]@{ Group = 'AI'; Name = 'Msty'; Id = 'CloudStack.Msty'; Desc = 'Desktop chat that can use local and online models together.' }
+    [pscustomobject]@{ Group = 'AI'; Name = 'Cursor'; Id = 'Anysphere.Cursor'; Desc = 'AI-first code editor built on VS Code.' }
+    [pscustomobject]@{ Group = 'AI'; Name = 'ComfyUI'; Id = 'Comfy.ComfyUI-Desktop'; Desc = 'Node-based desktop editor for AI image generation.' }
+    [pscustomobject]@{ Group = 'AI'; Name = 'Pinokio'; Id = 'pinokiocomputer.pinokio'; Desc = 'One-click installer and launcher for AI tools.' }
+    [pscustomobject]@{ Group = 'AI'; Name = 'llama.cpp'; Id = 'ggml.llamacpp'; Desc = 'Fast local inference for GGUF language models.' }
+    [pscustomobject]@{ Group = 'AI'; Name = 'Open WebUI'; Id = 'OpenWebUI.OpenWebUI'; Desc = 'Self-hosted chat interface for local and remote models.' }
+    [pscustomobject]@{ Group = 'AI'; Name = 'Khoj'; Id = 'Khoj.Khoj'; Desc = 'AI second brain for notes, documents and the web.' }
+    [pscustomobject]@{ Group = 'AI'; Name = 'NVIDIA Personal AI Router'; Id = 'Nvidia.PAIR'; Desc = 'NVIDIA tool that routes requests between local AI models.' }
     [pscustomobject]@{ Group = 'Browsers'; Name = 'Google Chrome'; Id = 'Google.Chrome'; Desc = 'Fast, widely supported browser with a large extension library.' }
     [pscustomobject]@{ Group = 'Browsers'; Name = 'Mozilla Firefox'; Id = 'Mozilla.Firefox'; Desc = 'Independent browser with strong privacy controls.' }
     [pscustomobject]@{ Group = 'Browsers'; Name = 'Brave'; Id = 'Brave.Brave'; Desc = 'Chromium browser that blocks ads and trackers by default.' }
+    [pscustomobject]@{ Group = 'Browsers'; Name = 'Opera'; Id = 'Opera.Opera'; Desc = 'Chromium browser with a built-in ad blocker and free VPN.' }
+    [pscustomobject]@{ Group = 'Browsers'; Name = 'Vivaldi'; Id = 'Vivaldi.Vivaldi'; Desc = 'Customizable Chromium browser for power users.' }
+    [pscustomobject]@{ Group = 'Browsers'; Name = 'Tor Browser'; Id = 'TorProject.TorBrowser'; Desc = 'Private browser that sends traffic through the Tor network.' }
+    [pscustomobject]@{ Group = 'Browsers'; Name = 'LibreWolf'; Id = 'LibreWolf.LibreWolf'; Desc = 'Privacy-focused Firefox fork with tracking protection.' }
+    [pscustomobject]@{ Group = 'Browsers'; Name = 'DuckDuckGo'; Id = 'DuckDuckGo.DesktopBrowser'; Desc = 'Private browser from DuckDuckGo with tracker blocking.' }
     [pscustomobject]@{ Group = 'Development'; Name = 'Visual Studio Code'; Id = 'Microsoft.VisualStudioCode'; Desc = 'Code editor with extensions for most languages.' }
     [pscustomobject]@{ Group = 'Development'; Name = 'Git'; Id = 'Git.Git'; Desc = 'Version control for source code. Includes Git Bash.' }
     [pscustomobject]@{ Group = 'Development'; Name = 'Python 3.12'; Id = 'Python.Python.3.12'; Desc = 'Python runtime, pip and the standard library.' }
     [pscustomobject]@{ Group = 'Development'; Name = 'Node.js LTS'; Id = 'OpenJS.NodeJS.LTS'; Desc = 'Long-term support Node.js runtime and npm.' }
     [pscustomobject]@{ Group = 'Development'; Name = 'PowerShell 7'; Id = 'Microsoft.PowerShell'; Desc = 'The current PowerShell, side by side with Windows PowerShell.' }
     [pscustomobject]@{ Group = 'Development'; Name = 'Windows Terminal'; Id = 'Microsoft.WindowsTerminal'; Desc = 'Tabbed terminal for PowerShell, Command Prompt and WSL.' }
+    [pscustomobject]@{ Group = 'Development'; Name = 'GitHub Desktop'; Id = 'GitHub.GitHubDesktop'; Desc = 'Desktop client for Git and GitHub repositories.' }
+    [pscustomobject]@{ Group = 'Development'; Name = 'Docker Desktop'; Id = 'Docker.DockerDesktop'; Desc = 'Run containers and Linux tools on Windows.' }
+    [pscustomobject]@{ Group = 'Development'; Name = 'Postman'; Id = 'Postman.Postman'; Desc = 'Test and document HTTP APIs from a desktop app.' }
+    [pscustomobject]@{ Group = 'Development'; Name = 'Insomnia'; Id = 'Insomnia.Insomnia'; Desc = 'REST and GraphQL client for API testing.' }
+    [pscustomobject]@{ Group = 'Development'; Name = 'JetBrains Toolbox'; Id = 'JetBrains.Toolbox'; Desc = 'Install and update JetBrains developer tools.' }
+    [pscustomobject]@{ Group = 'Development'; Name = 'Android Studio'; Id = 'Google.AndroidStudio'; Desc = 'Official IDE for Android app development.' }
+    [pscustomobject]@{ Group = 'Development'; Name = 'Unity Hub'; Id = 'Unity.UnityHub'; Desc = 'Manage Unity editor versions and projects.' }
+    [pscustomobject]@{ Group = 'Development'; Name = 'Sublime Text 4'; Id = 'SublimeHQ.SublimeText.4'; Desc = 'Fast text editor with a large plugin ecosystem.' }
+    [pscustomobject]@{ Group = 'Development'; Name = 'Neovim'; Id = 'Neovim.Neovim'; Desc = 'Terminal text editor with modern defaults and plugins.' }
+    [pscustomobject]@{ Group = 'Development'; Name = 'WinMerge'; Id = 'WinMerge.WinMerge'; Desc = 'Compare and merge files and folders.' }
+    [pscustomobject]@{ Group = 'Development'; Name = 'Temurin JDK 21'; Id = 'EclipseAdoptium.Temurin.21.JDK'; Desc = 'Open Java Development Kit 21 from Eclipse Adoptium.' }
+    [pscustomobject]@{ Group = 'Development'; Name = 'Go'; Id = 'GoLang.Go'; Desc = 'Go programming language toolchain.' }
+    [pscustomobject]@{ Group = 'Development'; Name = 'Rustup'; Id = 'Rustlang.Rustup'; Desc = 'Install and update the Rust toolchain.' }
+    [pscustomobject]@{ Group = 'Development'; Name = '.NET SDK 8'; Id = 'Microsoft.DotNet.SDK.8'; Desc = 'Build and run .NET 8 apps.' }
     [pscustomobject]@{ Group = 'Utilities'; Name = '7-Zip'; Id = '7zip.7zip'; Desc = 'Archive tool for zip, 7z, tar and many other formats.' }
     [pscustomobject]@{ Group = 'Utilities'; Name = 'Notepad++'; Id = 'Notepad++.Notepad++'; Desc = 'Light text editor with syntax highlight and search.' }
     [pscustomobject]@{ Group = 'Utilities'; Name = 'PowerToys'; Id = 'Microsoft.PowerToys'; Desc = 'Microsoft utilities: FancyZones, PowerRename, Run and more.' }
@@ -5767,18 +5823,67 @@ $script:AppCatalog = @(
     [pscustomobject]@{ Group = 'Utilities'; Name = 'Bitwarden'; Id = 'Bitwarden.Bitwarden'; Desc = 'Open source password manager with a desktop app.' }
     [pscustomobject]@{ Group = 'Utilities'; Name = 'WireGuard'; Id = 'WireGuard.WireGuard'; Desc = 'Simple VPN client for WireGuard tunnels.' }
     [pscustomobject]@{ Group = 'Utilities'; Name = 'qBittorrent'; Id = 'qBittorrent.qBittorrent'; Desc = 'Open source BitTorrent client with no ads.' }
+    [pscustomobject]@{ Group = 'Utilities'; Name = 'Everything'; Id = 'voidtools.Everything'; Desc = 'Instant file search across local drives.' }
+    [pscustomobject]@{ Group = 'Utilities'; Name = 'TreeSize Free'; Id = 'JAMSoftware.TreeSize.Free'; Desc = 'Show what uses space on a drive.' }
+    [pscustomobject]@{ Group = 'Utilities'; Name = 'Revo Uninstaller'; Id = 'RevoUninstaller.RevoUninstaller'; Desc = 'Remove apps and leftover files.' }
+    [pscustomobject]@{ Group = 'Utilities'; Name = 'CrystalDiskInfo'; Id = 'CrystalDewWorld.CrystalDiskInfo'; Desc = 'Read drive health, temperature and SMART data.' }
+    [pscustomobject]@{ Group = 'Utilities'; Name = 'HWiNFO'; Id = 'REALiX.HWiNFO'; Desc = 'Detailed hardware sensors and system information.' }
+    [pscustomobject]@{ Group = 'Utilities'; Name = 'CPU-Z'; Id = 'CPUID.CPU-Z'; Desc = 'Read CPU, memory and motherboard details.' }
+    [pscustomobject]@{ Group = 'Utilities'; Name = 'FanControl'; Id = 'Rem0o.FanControl'; Desc = 'Control fan curves for supported hardware.' }
+    [pscustomobject]@{ Group = 'Utilities'; Name = 'Ventoy'; Id = 'Ventoy.Ventoy'; Desc = 'Boot ISO files from a USB drive without reformatting.' }
+    [pscustomobject]@{ Group = 'Utilities'; Name = 'balenaEtcher'; Id = 'Balena.Etcher'; Desc = 'Write ISO images to USB drives and SD cards.' }
+    [pscustomobject]@{ Group = 'Utilities'; Name = 'Sysinternals Suite'; Id = 'Microsoft.Sysinternals.Suite'; Desc = 'Microsoft tools for processes, disks and Windows internals.' }
+    [pscustomobject]@{ Group = 'Utilities'; Name = 'QuickLook'; Id = 'QL-Win.QuickLook'; Desc = 'Preview files in Explorer with the space bar.' }
+    [pscustomobject]@{ Group = 'Utilities'; Name = 'Flow Launcher'; Id = 'Flow-Launcher.Flow-Launcher'; Desc = 'Keyboard launcher and search for Windows.' }
+    [pscustomobject]@{ Group = 'Utilities'; Name = 'AutoHotkey'; Id = 'AutoHotkey.AutoHotkey'; Desc = 'Automate Windows tasks with scripts.' }
+    [pscustomobject]@{ Group = 'Utilities'; Name = 'WinDirStat'; Id = 'WinDirStat.WinDirStat'; Desc = 'Show disk use as a visual map.' }
     [pscustomobject]@{ Group = 'Media'; Name = 'VLC'; Id = 'VideoLAN.VLC'; Desc = 'Plays almost every video and audio format.' }
     [pscustomobject]@{ Group = 'Media'; Name = 'OBS Studio'; Id = 'OBSProject.OBSStudio'; Desc = 'Screen recording and live streaming.' }
     [pscustomobject]@{ Group = 'Media'; Name = 'GIMP'; Id = 'GIMP.GIMP'; Desc = 'Open source image editor for photos and graphics.' }
     [pscustomobject]@{ Group = 'Media'; Name = 'LibreOffice'; Id = 'TheDocumentFoundation.LibreOffice'; Desc = 'Writer, Calc, Impress and the rest of the office suite.' }
     [pscustomobject]@{ Group = 'Media'; Name = 'Spotify'; Id = 'Spotify.Spotify'; Desc = 'Music and podcast player.' }
+    [pscustomobject]@{ Group = 'Media'; Name = 'Krita'; Id = 'KDE.Krita'; Desc = 'Digital painting and illustration app.' }
+    [pscustomobject]@{ Group = 'Media'; Name = 'Audacity'; Id = 'Audacity.Audacity'; Desc = 'Record and edit audio.' }
+    [pscustomobject]@{ Group = 'Media'; Name = 'HandBrake'; Id = 'HandBrake.HandBrake'; Desc = 'Convert video files for devices and the web.' }
+    [pscustomobject]@{ Group = 'Media'; Name = 'Blender'; Id = 'BlenderFoundation.Blender'; Desc = '3D modeling, animation and rendering.' }
+    [pscustomobject]@{ Group = 'Media'; Name = 'Paint.NET'; Id = 'dotPDN.PaintDotNet'; Desc = 'Image editor for photos and simple art.' }
+    [pscustomobject]@{ Group = 'Media'; Name = 'IrfanView'; Id = 'IrfanSkiljan.IrfanView'; Desc = 'Fast image viewer and basic editor.' }
+    [pscustomobject]@{ Group = 'Media'; Name = 'MPC-HC'; Id = 'clsid2.mpc-hc'; Desc = 'Light video player for Windows.' }
+    [pscustomobject]@{ Group = 'Media'; Name = 'foobar2000'; Id = 'PeterPawlowski.foobar2000'; Desc = 'Advanced audio player with a small footprint.' }
+    [pscustomobject]@{ Group = 'Media'; Name = 'Jellyfin Media Player'; Id = 'Jellyfin.JellyfinMediaPlayer'; Desc = 'Desktop player for a Jellyfin server.' }
+    [pscustomobject]@{ Group = 'Media'; Name = 'Plex'; Id = 'Plex.Plex'; Desc = 'Play your media library on this PC.' }
+    [pscustomobject]@{ Group = 'Media'; Name = 'Shotcut'; Id = 'Meltytech.Shotcut'; Desc = 'Video editor for cuts, filters and export.' }
     [pscustomobject]@{ Group = 'Games'; Name = 'Steam'; Id = 'Valve.Steam'; Desc = 'Game store, library and friends list.' }
     [pscustomobject]@{ Group = 'Games'; Name = 'Epic Games Launcher'; Id = 'EpicGames.EpicGamesLauncher'; Desc = 'Epic game store and free game library.' }
+    [pscustomobject]@{ Group = 'Games'; Name = 'EA app'; Id = 'ElectronicArts.EADesktop'; Desc = 'EA game store and launcher.' }
+    [pscustomobject]@{ Group = 'Games'; Name = 'Battle.net'; Id = 'Blizzard.BattleNet'; Desc = 'Blizzard game launcher and store.' }
+    [pscustomobject]@{ Group = 'Games'; Name = 'GOG Galaxy'; Id = 'GOG.Galaxy'; Desc = 'GOG game library and launcher.' }
+    [pscustomobject]@{ Group = 'Games'; Name = 'Playnite'; Id = 'Playnite.Playnite'; Desc = 'Open source game library manager.' }
     [pscustomobject]@{ Group = 'Communication'; Name = 'Discord'; Id = 'Discord.Discord'; Desc = 'Voice, video and text chat for groups.' }
     [pscustomobject]@{ Group = 'Communication'; Name = 'Zoom'; Id = 'Zoom.Zoom'; Desc = 'Video meetings and screen sharing.' }
+    [pscustomobject]@{ Group = 'Communication'; Name = 'Slack'; Id = 'SlackTechnologies.Slack'; Desc = 'Team chat and calls.' }
+    [pscustomobject]@{ Group = 'Communication'; Name = 'Microsoft Teams'; Id = 'Microsoft.Teams'; Desc = 'Chat, meetings and calls for work or school.' }
+    [pscustomobject]@{ Group = 'Communication'; Name = 'Telegram'; Id = 'Telegram.TelegramDesktop'; Desc = 'Messaging app with channels and file sharing.' }
+    [pscustomobject]@{ Group = 'Communication'; Name = 'Signal'; Id = 'OpenWhisperSystems.Signal'; Desc = 'Private messaging and calls.' }
+    [pscustomobject]@{ Group = 'Communication'; Name = 'Element'; Id = 'Element.Element'; Desc = 'Matrix chat client for secure rooms.' }
+    [pscustomobject]@{ Group = 'Communication'; Name = 'Thunderbird'; Id = 'Mozilla.Thunderbird'; Desc = 'Email, calendar and contacts from Mozilla.' }
+    [pscustomobject]@{ Group = 'Productivity'; Name = 'Notion'; Id = 'Notion.Notion'; Desc = 'Notes, docs, databases and project pages.' }
+    [pscustomobject]@{ Group = 'Productivity'; Name = 'Obsidian'; Id = 'Obsidian.Obsidian'; Desc = 'Local Markdown notes with linked pages.' }
+    [pscustomobject]@{ Group = 'Productivity'; Name = 'Todoist'; Id = 'Doist.Todoist'; Desc = 'Task lists and reminders across devices.' }
+    [pscustomobject]@{ Group = 'Productivity'; Name = 'calibre'; Id = 'calibre.calibre'; Desc = 'E-book library and format converter.' }
+    [pscustomobject]@{ Group = 'Productivity'; Name = 'Zotero'; Id = 'DigitalScholar.Zotero'; Desc = 'Collect and cite research sources.' }
+    [pscustomobject]@{ Group = 'Productivity'; Name = 'PDF24 Creator'; Id = 'geeksoftwareGmbH.PDF24Creator'; Desc = 'Create, merge and edit PDF files.' }
+    [pscustomobject]@{ Group = 'Security'; Name = 'KeePassXC'; Id = 'KeePassXCTeam.KeePassXC'; Desc = 'Offline password manager with local vaults.' }
+    [pscustomobject]@{ Group = 'Security'; Name = '1Password'; Id = 'AgileBits.1Password'; Desc = 'Password manager with desktop and browser apps.' }
+    [pscustomobject]@{ Group = 'Security'; Name = 'Tailscale'; Id = 'Tailscale.Tailscale'; Desc = 'Private mesh VPN based on WireGuard.' }
+    [pscustomobject]@{ Group = 'Security'; Name = 'Proton VPN'; Id = 'Proton.ProtonVPN'; Desc = 'Privacy VPN from Proton.' }
+    [pscustomobject]@{ Group = 'Security'; Name = 'Malwarebytes'; Id = 'Malwarebytes.Malwarebytes'; Desc = 'Malware scanner and removal tool.' }
 )
-$script:AppGroupOrder = @('Browsers', 'Development', 'Utilities', 'Media', 'Games', 'Communication')
+$script:AppGroupOrder = @('AI', 'Browsers', 'Development', 'Utilities', 'Media', 'Productivity', 'Communication', 'Games', 'Security')
 $script:AppChecks = New-Object System.Collections.ArrayList
+$script:AppSelected = @{}
+$script:AppInstalledCache = $null
+$script:AppMatchCount = 0
 $script:AppsDone = @{}
 $script:WingetReady = $false
 $script:GpuChanged = $false
@@ -5795,26 +5900,41 @@ function Get-WingetExe {
     return $c.Source
 }
 
+function Get-AppMatches {
+    param([string]$Query = '')
+    if (-not $Query) { $Query = $script:Search }
+    $q = "$Query".Trim()
+    if (-not $q) { return @($script:AppCatalog) }
+    $rx = '(?i)(^|[^a-z0-9])' + [regex]::Escape($q) + '([^a-z0-9]|$)'
+    return @($script:AppCatalog | Where-Object {
+        $_.Group -ieq $q -or $_.Name -match $rx -or $_.Id -match $rx -or $_.Desc -match $rx
+    })
+}
+
 function Get-WingetInstalled {
+    if ($null -ne $script:AppInstalledCache) { return $script:AppInstalledCache }
     $set = @{}
-    if ($SmokeTest -or $SliderTest -or $SearchTest) { return $set }
+    if ($SmokeTest -or $SliderTest -or $SearchTest) { $script:AppInstalledCache = $set; return $set }
     $exe = Get-WingetExe
-    if (-not $exe) { return $set }
+    if (-not $exe) { $script:AppInstalledCache = $set; return $set }
     try {
         $lines = & $exe list --accept-source-agreements --disable-interactivity 2>$null
-        $text = (@($lines) -join "`n")
+        $tokens = @{}
+        foreach ($line in @($lines)) {
+            foreach ($token in ("$line" -split '\s+')) {
+                if ($token) { $tokens[$token] = $true }
+            }
+        }
         foreach ($app in $script:AppCatalog) {
-            if ($text -match [regex]::Escape($app.Id)) { $set[$app.Id] = $true }
+            if ($tokens.ContainsKey($app.Id)) { $set[$app.Id] = $true }
         }
     } catch { }
+    $script:AppInstalledCache = $set
     return $set
 }
 
 function Update-AppTicks {
-    $n = 0
-    foreach ($cb in @($script:AppChecks)) {
-        if ($cb -and $cb.IsChecked) { $n++ }
-    }
+    $n = @($script:AppSelected.Keys).Count
     if ($script:AppCount) { $script:AppCount.Text = if ($n -eq 1) { '1 selected' } else { "$n selected" } }
     if ($script:AppInstallBtn) { $script:AppInstallBtn.IsEnabled = ($n -gt 0) -and (-not $script:Busy) -and $script:WingetReady }
 }
@@ -5837,11 +5957,20 @@ function New-AppRow {
     $cb.VerticalAlignment = 'Top'
     $cb.Tag = $App
     [System.Windows.Automation.AutomationProperties]::SetName($cb, "Install $($App.Name)")
-    $cb.Add_Checked({ Update-AppTicks })
-    $cb.Add_Unchecked({ Update-AppTicks })
+    $cb.Add_Checked({
+        param($s, $e)
+        if ($s.Tag) { $script:AppSelected[$s.Tag.Id] = $true }
+        Update-AppTicks
+    })
+    $cb.Add_Unchecked({
+        param($s, $e)
+        if ($s.Tag) { $script:AppSelected.Remove($s.Tag.Id) }
+        Update-AppTicks
+    })
     [System.Windows.Controls.Grid]::SetColumn($cb, 0)
     [void]$row.Children.Add($cb)
     [void]$script:AppChecks.Add($cb)
+    if ($script:AppSelected.ContainsKey($App.Id) -and $script:AppSelected[$App.Id]) { $cb.IsChecked = $true }
 
     $sp = New-Object System.Windows.Controls.StackPanel
     $name = New-Object System.Windows.Controls.TextBlock
@@ -5895,7 +6024,7 @@ function New-AppsPanel {
     $h.Foreground = Br 'ink'
     [void]$hs.Children.Add($h)
     $d = New-Object System.Windows.Controls.TextBlock
-    $d.Text = 'Tick the apps you want. Winget downloads them when you press Install selected. The app itself downloads nothing.'
+    $d.Text = 'Tick the apps you want. Winget downloads them when you press Install selected. The search box filters by app, group or package ID and keeps your ticks. AI apps may need an account, model file or API key. The app itself downloads nothing.'
     $d.FontSize = 13
     $d.Foreground = Br 'ink3'
     $d.TextWrapping = 'Wrap'
@@ -5925,6 +6054,7 @@ function New-AppsPanel {
     $clear.Style = $window.FindResource('Flat')
     $clear.Margin = [System.Windows.Thickness]::new(0, 0, 12, 0)
     $clear.Add_Click({
+        $script:AppSelected.Clear()
         foreach ($cb in @($script:AppChecks)) { if ($cb) { $cb.IsChecked = $false } }
         Update-AppTicks
     })
@@ -5965,11 +6095,47 @@ function New-AppsPanel {
     }
 
     $script:WingetReady = $true
+    if (-not $script:Search) { $script:AppInstalledCache = $null }
     $installed = Get-WingetInstalled
     foreach ($id in $script:AppsDone.Keys) { $installed[$id] = $true }
+    $matches = @(Get-AppMatches)
+    $script:AppMatchCount = $matches.Count
+
+    if ($matches.Count -eq 0) {
+        $empty = New-Object System.Windows.Controls.Border
+        $empty.Style = $window.FindResource('Card')
+        $empty.Padding = [System.Windows.Thickness]::new(22, 20, 22, 20)
+        $empty.Margin = [System.Windows.Thickness]::new(0, 10, 0, 0)
+        $es = New-Object System.Windows.Controls.StackPanel
+        $e1 = New-Object System.Windows.Controls.TextBlock
+        $e1.Text = ('Nothing matches "{0}" in the app list.' -f $script:Search)
+        $e1.FontFamily = New-Object System.Windows.Media.FontFamily $script:FDisplay
+        $e1.FontSize = 16
+        $e1.FontWeight = 'SemiBold'
+        $e1.Foreground = Br 'ink'
+        $e2 = New-Object System.Windows.Controls.TextBlock
+        $e2.Text = 'Try a shorter word, a group name such as AI, or clear the search to see all ' + $script:AppCatalog.Count + ' apps.'
+        $e2.FontSize = 13
+        $e2.Foreground = Br 'ink3'
+        $e2.TextWrapping = 'Wrap'
+        $e2.Margin = [System.Windows.Thickness]::new(0, 6, 0, 0)
+        $e3 = New-Object System.Windows.Controls.Button
+        $e3.Content = 'Clear search'
+        $e3.Style = $window.FindResource('Flat')
+        $e3.HorizontalAlignment = 'Left'
+        $e3.Margin = [System.Windows.Thickness]::new(0, 14, 0, 0)
+        $e3.Add_Click({ $script:SearchBox.Text = ''; $script:Status.Text = 'Search cleared.' })
+        [void]$es.Children.Add($e1)
+        [void]$es.Children.Add($e2)
+        [void]$es.Children.Add($e3)
+        $empty.Child = $es
+        [void]$root.Children.Add($empty)
+        Update-AppTicks
+        return $root
+    }
 
     foreach ($group in $script:AppGroupOrder) {
-        $apps = @($script:AppCatalog | Where-Object { $_.Group -eq $group })
+        $apps = @($matches | Where-Object { $_.Group -eq $group })
         if ($apps.Count -eq 0) { continue }
         [void]$root.Children.Add((New-GroupHeader $group))
         $card = New-Object System.Windows.Controls.Border
@@ -5992,7 +6158,7 @@ function Install-SelectedApps {
         Show-Toast 'winget is missing. See the note on this tab.' 'warn'
         return
     }
-    $apps = @($script:AppChecks | Where-Object { $_ -and $_.IsChecked } | ForEach-Object { $_.Tag })
+    $apps = @($script:AppCatalog | Where-Object { $script:AppSelected.ContainsKey($_.Id) -and $script:AppSelected[$_.Id] })
     if ($apps.Count -eq 0) {
         Show-Toast 'Tick at least one app first.' 'warn'
         return
@@ -6027,6 +6193,7 @@ function Install-SelectedApps {
             if ($p.ExitCode -eq 0) {
                 $good++
                 $script:AppsDone[$app.Id] = $true
+                if ($script:AppInstalledCache) { $script:AppInstalledCache[$app.Id] = $true }
                 Write-Log "OK      $($app.Name) installed"
             } else {
                 $bad++
@@ -7060,11 +7227,31 @@ if ($SearchTest) {
     $zeroCount = $script:ListPanel.Children.Count
     $script:Search = ''
     Show-List
+    Set-Nav 'Apps'
+    $script:Search = 'Ollama'
+    Show-List
+    $appOne = $script:AppMatchCount
+    $script:Search = 'AI'
+    Show-List
+    $appAi = $script:AppMatchCount
+    $firstApp = @($script:AppChecks | Select-Object -First 1)
+    $selectedId = if ($firstApp) { $firstApp[0].Tag.Id } else { '' }
+    if ($firstApp) { $firstApp[0].IsChecked = $true }
+    $script:Search = 'zzzz-no-such-app'
+    Show-List
+    $appZero = $script:AppMatchCount
+    $script:Search = ''
+    Show-List
+    $restored = @($script:AppChecks | Where-Object { $_.Tag.Id -eq $selectedId -and $_.IsChecked }).Count
     $fails = 0
     if ($matches -eq 0) { Write-Host 'FAIL: no tweak matches dns'; $fails++ }
     if ($hitCount -ge $allCount) { Write-Host ("FAIL: search did not narrow the list ({0} vs {1})" -f $hitCount, $allCount); $fails++ }
     if ($zeroCount -ge $hitCount) { Write-Host ("FAIL: a missing term still shows {0} items" -f $zeroCount); $fails++ }
-    Write-Host ("SEARCH TEST all={0} dns={1} matches={2} none={3} fails={4}" -f $allCount, $hitCount, $matches, $zeroCount, $fails)
+    if ($appOne -ne 1) { Write-Host ("FAIL: app search Ollama returned {0}" -f $appOne); $fails++ }
+    if ($appAi -ne 18) { Write-Host ("FAIL: app search AI returned {0}" -f $appAi); $fails++ }
+    if ($appZero -ne 0) { Write-Host ("FAIL: app search missing term returned {0}" -f $appZero); $fails++ }
+    if (-not $selectedId -or $restored -ne 1) { Write-Host "FAIL: app tick was not kept across search"; $fails++ }
+    Write-Host ("SEARCH TEST all={0} dns={1} matches={2} none={3} apps=ollama:{4}/ai:{5}/none:{6} kept={7} fails={8}" -f $allCount, $hitCount, $matches, $zeroCount, $appOne, $appAi, $appZero, $restored, $fails)
     $window.Close()
     $global:LASTEXITCODE = $fails
     if ($script:InMemory) { return }
@@ -7147,7 +7334,7 @@ if ($SmokeTest) {
 if ($FeatureTest) {
     $fails = 0
     $apps = @($script:AppCatalog)
-    if ($apps.Count -ne 26) { Write-Host "FAIL: app catalog has $($apps.Count) entries, expected 26"; $fails++ }
+    if ($apps.Count -ne 109) { Write-Host "FAIL: app catalog has $($apps.Count) entries, expected 109"; $fails++ }
     $ids = @{}
     foreach ($app in $apps) {
         foreach ($field in 'Group', 'Name', 'Id', 'Desc') {

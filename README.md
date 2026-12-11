@@ -112,15 +112,15 @@ desktops and the safety notes are in [linux/README.md](linux/README.md).
 
 ## One command
 
-The command below fetches the app text when you run it and keeps it in memory. It installs
-nothing and adds no command. The administrator prompt starts from one temporary copy, and the
-app deletes that copy when the window closes.
+The command below fetches the app text when you run it and runs it in memory. It installs
+nothing and adds no command. The administrator prompt uses one temporary copy, and the app
+deletes that copy when the window closes.
 
 In PowerShell on Windows 10 or 11. Make sure the tab is PowerShell, not Command Prompt. Paste it
 as one line:
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/iipremiumbuildii-prog/jordans-pc-optimizer/refs/heads/main/PcOptimizer.ps1)))
+iex (irm https://raw.githubusercontent.com/iipremiumbuildii-prog/jordans-pc-optimizer/main/PcOptimizer.ps1)
 ```
 
 Windows asks for administrator rights. The app opens, and your terminal comes back. If you
@@ -203,7 +203,7 @@ The header shows a live CPU, GPU and RAM graph. It updates once a second while t
 | System | power plan, Game DVR, Game Mode, hiberfil, Fast Startup, MMCSS game task, mouse acceleration, GPU scheduling |
 | Privacy | telemetry, ad ID, Start suggestions, location, Copilot, Recall, lock screen ads, Defender samples, reporting tasks |
 | Debloat | remove installed Store apps, 62 settings from Win11Debloat and WinUtil: ads, AI, taskbar, Explorer, appearance, updates, Edge, Brave, Razer and Logitech, one-way removals |
-| Apps | 26 common apps in six groups. Tick apps, then **Install selected**; winget downloads them. |
+| Apps | 109 common apps in nine groups, including an AI section. Tick apps, then **Install selected**; winget downloads them. |
 | Network | Cloudflare DNS and DoH, QoS reserve, TCP tuning, LLMNR, Teredo, low-latency NIC, IP renew, full reset |
 | Games | one page per installed game, with real cover art, a speed slider and 9 Windows options |
 | Ping lab | six targets, ten pings, jitter and loss, sparkline per target, DNS race, MTU find and apply, trace route |
@@ -212,7 +212,7 @@ The header shows a live CPU, GPU and RAM graph. It updates once a second while t
 | Maintenance | flush DNS, temp files, recycle bin, standby purge, shader caches, dumps, SSD trim, restore point |
 | Tuning | NVIDIA clock lock, a temperature/clock curve, automatic Quiet, Balanced and Performance curves, and a power limit when the driver reports it. |
 
-163 Windows changes. With 15 games found that is 298 tick boxes. The Debloat tab also lists every installed app from the Win11Debloat and WinUtil removal lists. The Apps tab adds 26 app choices; they are not Windows changes.
+163 Windows changes. With 15 games found that is 298 tick boxes. The Debloat tab also lists every installed app from the Win11Debloat and WinUtil removal lists. The Apps tab adds 109 app choices; they are not Windows changes.
 
 ## Games
 
@@ -248,10 +248,13 @@ window is minimized. It reads only; it changes nothing.
 
 ## Apps
 
-The Apps tab has 26 common apps in six groups. Tick the apps you want and press **Install selected**.
+The Apps tab has 109 common apps in nine groups. Tick the apps you want and press **Install selected**.
 The app asks once, then runs `winget install` for each package. Winget downloads the app from its
 normal source. Some apps take several minutes, and a few may ask for a restart. The app does not
 bundle, mirror or download installers itself, and it does not uninstall anything.
+
+AI apps install the app only. Some need an account, a model file or an API key before they work.
+Use the search box at the top to filter by app, group or package ID. Ticks stay when you filter.
 
 `winget` is part of App Installer on Windows 10 and 11. If it is missing, the tab says so. Install
 App Installer from Microsoft Store, then reopen the tab. The app does not install winget for you.
@@ -259,12 +262,15 @@ The tab shows an **Installed** tag when winget already lists an app.
 
 The list:
 
-- Browsers: Chrome, Firefox, Brave.
-- Development: Visual Studio Code, Git, Python 3.12, Node.js LTS, PowerShell 7, Windows Terminal.
-- Utilities: 7-Zip, Notepad++, PowerToys, ShareX, Rufus, Bitwarden, WireGuard, qBittorrent.
-- Media: VLC, OBS Studio, GIMP, LibreOffice, Spotify.
-- Games: Steam, Epic Games Launcher.
-- Communication: Discord, Zoom.
+- AI: ChatGPT, Claude, Microsoft Copilot, Perplexity Comet, Ollama, LM Studio, GPT4All, Jan, Chatbox, Cherry Studio, Msty, Cursor, ComfyUI, Pinokio, llama.cpp, Open WebUI, Khoj, NVIDIA Personal AI Router.
+- Browsers: Chrome, Firefox, Brave, Opera, Vivaldi, Tor Browser, LibreWolf, DuckDuckGo.
+- Development: Visual Studio Code, Git, Python 3.12, Node.js LTS, PowerShell 7, Windows Terminal, GitHub Desktop, Docker Desktop, Postman, Insomnia, JetBrains Toolbox, Android Studio, Unity Hub, Sublime Text 4, Neovim, WinMerge, Temurin JDK 21, Go, Rustup, .NET SDK 8.
+- Utilities: 7-Zip, Notepad++, PowerToys, ShareX, Rufus, Bitwarden, WireGuard, qBittorrent, Everything, TreeSize Free, Revo Uninstaller, CrystalDiskInfo, HWiNFO, CPU-Z, FanControl, Ventoy, balenaEtcher, Sysinternals Suite, QuickLook, Flow Launcher, AutoHotkey, WinDirStat.
+- Media: VLC, OBS Studio, GIMP, LibreOffice, Spotify, Krita, Audacity, HandBrake, Blender, Paint.NET, IrfanView, MPC-HC, foobar2000, Jellyfin Media Player, Plex, Shotcut.
+- Productivity: Notion, Obsidian, Todoist, calibre, Zotero, PDF24 Creator.
+- Communication: Discord, Zoom, Slack, Microsoft Teams, Telegram, Signal, Element, Thunderbird.
+- Games: Steam, Epic Games Launcher, EA app, Battle.net, GOG Galaxy, Playnite.
+- Security: KeePassXC, 1Password, Tailscale, Proton VPN, Malwarebytes.
 
 ## Tuning
 
@@ -362,7 +368,7 @@ source item that is not a Debloat card.
 | New Outlook on, login blur on | Turns a feature on. The Debloat tab only turns things off. |
 | OOSU10 button, Adobe hosts block | Downloads a file. The app downloads nothing. |
 | Legacy control panels, install feature button | Shortcuts to Windows tools, not settings. |
-| WinUtil install list, winget and Chocolatey entries | The Apps tab has 26 curated winget choices, not WinUtil's full list, and uses no Chocolatey. It is not a Debloat card. |
+| WinUtil install list, winget and Chocolatey entries | The Apps tab has 109 curated winget choices, not WinUtil's full list, and uses no Chocolatey. It is not a Debloat card. |
 
 These tables name every source item that is not a Debloat card. No source feature is missing
 without a reason above.
