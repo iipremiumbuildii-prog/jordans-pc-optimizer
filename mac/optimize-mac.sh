@@ -16,6 +16,8 @@ set -u
 STATE_DIR="$HOME/.jordans-mac-optimizer"
 STATE_FILE="$STATE_DIR/backup.tsv"
 TWEAK_GROUPS="ads safari dock crash analytics dsstore"
+SAFARI_PLIST="$HOME/Library/Containers/com.apple.Safari/Data/Library/Preferences/com.apple.Safari.plist"
+SYSTEM_PLIST="/Library/Application Support/CrashReporter/DiagnosticMessagesHistory.plist"
 
 if [ -t 1 ] && [ "${TERM:-}" != "dumb" ]; then
   BOLD=$(printf '\033[1m')
@@ -65,9 +67,7 @@ group_title() {
 group_keys() {
   case "$1" in
     ads)
-      printf '%s\n' \
-        'com.apple.AdLib|allowApplePersonalizedAdvertising|bool|0' \
-        'com.apple.AdLib|allowIdentifierForAdvertising|bool|0'
+      printf '%s\n' 'com.apple.AdLib|allowApplePersonalizedAdvertising|bool|0'
       ;;
     safari)
       printf '%s\n' \
@@ -75,7 +75,6 @@ group_keys() {
         'com.apple.Safari|UniversalSearchEnabled|bool|0' \
         'com.apple.Safari|SearchProviderSuggestions|bool|0' \
         'com.apple.Safari|PreloadTopHit|bool|0' \
-        'com.apple.Safari|SendDoNotTrackHTTPHeader|bool|1' \
         'com.apple.Safari|AutoOpenSafeDownloads|bool|0'
       ;;
     dock)
@@ -86,8 +85,8 @@ group_keys() {
       ;;
     analytics)
       printf '%s\n' \
-        '/Library/Application Support/CrashReporter/DiagnosticMessagesHistory.plist|AutoSubmit|bool|0' \
-        '/Library/Application Support/CrashReporter/DiagnosticMessagesHistory.plist|ThirdPartyDataSubmit|bool|0'
+        "$SYSTEM_PLIST|AutoSubmit|bool|0" \
+        "$SYSTEM_PLIST|ThirdPartyDataSubmit|bool|0"
       ;;
     dsstore)
       printf '%s\n' \
@@ -206,6 +205,32 @@ restart_apps() {
   fi
 }
 
+safari_ready() {
+  if pgrep -x Safari >/dev/null 2>&1; then
+    return 1
+  fi
+  if [ ! -f "$SAFARI_PLIST" ]; then
+    return 2
+  fi
+  if ! head -c 1 "$SAFARI_PLIST" >/dev/null 2>&1 || [ ! -w "$SAFARI_PLIST" ]; then
+    return 3
+  fi
+  return 0
+}
+
+group_skip_reason() {
+  case "$1" in
+    safari)
+      safari_ready
+      case $? in
+        1) say "quit Safari first" ;;
+        2) say "open Safari once, then quit it" ;;
+        3) say "grant your terminal Full Disk Access" ;;
+      esac
+      ;;
+  esac
+}
+
 show_status() {
   local id state active total
   active=0
@@ -226,23 +251,33 @@ show_status() {
 }
 
 apply_all() {
-  local id title keys domain key vtype want ok cur failures
+  local id title keys domain key vtype want ok cur failures reason skipped
   mkdir -p "$STATE_DIR" || die "Cannot create $STATE_DIR"
   chmod 700 "$STATE_DIR" 2>/dev/null || true
   if ! sudo -v; then
     die "An administrator password is needed. Run this from an administrator account."
   fi
   failures=0
+  skipped=0
   say ""
   say "${BOLD}Apply${RESET}"
   for id in $TWEAK_GROUPS; do
     title=$(group_title "$id")
     printf '  %-46s ' "$title"
+    reason=$(group_skip_reason "$id")
+    if [ -n "$reason" ]; then
+      say "${DIM}skipped: $reason${RESET}"
+      skipped=$((skipped + 1))
+      continue
+    fi
     keys=$(group_keys "$id")
     ok=1
     while IFS='|' read -r domain key vtype want; do
       [ -n "$domain" ] || continue
-      record_key "$domain" "$key" || ok=0
+      if ! record_key "$domain" "$key"; then
+        ok=0
+        continue
+      fi
       if ! write_key "$domain" "$key" "$vtype" "$want"; then
         ok=0
         continue
@@ -252,27 +287,37 @@ apply_all() {
         ok=0
       fi
     done < <(printf '%s\n' "$keys")
+    if [ "$id" = "analytics" ] && [ "$ok" -eq 1 ]; then
+      sudo chmod 644 "$SYSTEM_PLIST" >/dev/null 2>&1 || true
+    fi
     if [ "$ok" -eq 1 ]; then
       say "${GREEN}ok${RESET}"
     else
       say "${RED}failed${RESET}"
+      if [ "$id" = "safari" ]; then
+        say "  Safari: grant Full Disk Access, quit Safari, and run again."
+      fi
       failures=$((failures + 1))
     fi
   done
   restart_apps
   show_status
+  if [ "$skipped" -gt 0 ]; then
+    say ""
+    say "$skipped group(s) skipped. See the notes above."
+  fi
   if [ "$failures" -gt 0 ]; then
     say ""
     say "$failures group(s) failed. Check the messages above."
     return 1
   fi
   say ""
-  say "Quit and reopen Safari to see its changes."
+  say "Reopen Safari if you closed it for this run."
   return 0
 }
 
 undo_all() {
-  local id title keys domain key vtype want ok failures
+  local id title keys domain key vtype want ok failures reason skipped
   if [ ! -f "$STATE_FILE" ]; then
     say "No saved values found. Nothing to undo."
     return 0
@@ -283,11 +328,18 @@ undo_all() {
     fi
   fi
   failures=0
+  skipped=0
   say ""
   say "${BOLD}Undo${RESET}"
   for id in $TWEAK_GROUPS; do
     title=$(group_title "$id")
     printf '  %-46s ' "$title"
+    reason=$(group_skip_reason "$id")
+    if [ -n "$reason" ]; then
+      say "${DIM}skipped: $reason${RESET}"
+      skipped=$((skipped + 1))
+      continue
+    fi
     keys=$(group_keys "$id")
     ok=1
     while IFS='|' read -r domain key vtype want; do
@@ -300,18 +352,25 @@ undo_all() {
       say "${GREEN}ok${RESET}"
     else
       say "${RED}failed${RESET}"
+      if [ "$id" = "safari" ]; then
+        say "  Safari: grant Full Disk Access, quit Safari, and run again."
+      fi
       failures=$((failures + 1))
     fi
   done
   restart_apps
   show_status
+  if [ "$skipped" -gt 0 ]; then
+    say ""
+    say "$skipped group(s) skipped. See the notes above."
+  fi
   if [ "$failures" -gt 0 ]; then
     say ""
     say "$failures group(s) failed. Check the messages above."
     return 1
   fi
   say ""
-  say "Quit and reopen Safari to see its changes."
+  say "Reopen Safari if you closed it for this run."
   return 0
 }
 

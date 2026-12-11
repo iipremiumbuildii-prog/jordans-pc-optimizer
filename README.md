@@ -38,7 +38,10 @@ The Windows app does not run on macOS. This repository also has a separate comma
 macOS: `mac/optimize-mac.sh`. It changes six groups of privacy and cleanup settings, keeps the old
 values, and can put them back. It downloads nothing and sends nothing.
 
-It needs macOS 11 or later, Terminal, and an administrator account.
+It needs macOS 11 or later, Terminal, and an administrator account. The Safari settings also need
+Full Disk Access for your terminal, and Safari must be closed. Without both, the tool skips the
+Safari group and says why. The tool has not been run on a real Mac yet; its code and undo logic were
+checked on a simulated Mac.
 
 Download the script and run it:
 
