@@ -6,7 +6,7 @@
     Every change is a checkbox with a risk badge. Changes marked
     EXPERIMENTAL can break things on some machines, so try them one at a time.
 
-    Run:  Right-click "Start Jordans PC Optimizer.cmd" -> Run
+    Run:  Right-click "Start Jordans PC Optimizer.cmd" -> Run, or use the one line in README.md
     Test: powershell -File PcOptimizer.ps1 -SelfTest
 #>
 [CmdletBinding()]
@@ -29,7 +29,11 @@ if ($script:InMemory) {
     if ($definition -and $definition.Length -gt 1000 -and $definition.Contains('Jordans PC Optimizer')) { $script:AppText = $definition }
 } else {
     $script:TempRun = ([IO.Path]::GetDirectoryName($script:ScriptPath) -eq $script:TempRoot) -and ([IO.Path]::GetFileName($script:ScriptPath) -like 'jpo-run-*.ps1')
-    if ($script:TempRun) { $script:TempRunFile = $script:ScriptPath }
+    if ($script:TempRun) {
+        $script:TempRunFile = $script:ScriptPath
+        # Keep the text so a temp cleanup can never leave this window without a file to reopen.
+        try { $script:AppText = Get-Content -LiteralPath $script:ScriptPath -Raw } catch { }
+    }
 }
 $script:Root = $PSScriptRoot
 if (-not $script:Root -or $script:TempRun) { $script:Root = Join-Path $env:LOCALAPPDATA 'JordansPCOptimizer' }
@@ -39,7 +43,7 @@ if ($script:InMemory -or $script:TempRun) {
     try {
         $stale = (Get-Date).AddDays(-1)
         Get-ChildItem -LiteralPath $script:TempRoot -Filter 'jpo-run-*.ps1' -File -ErrorAction SilentlyContinue |
-            Where-Object { $_.LastWriteTime -lt $stale } | Remove-Item -Force -ErrorAction SilentlyContinue
+            Where-Object { $_.LastWriteTime -lt $stale -and $_.FullName -ne $script:TempRunFile } | Remove-Item -Force -ErrorAction SilentlyContinue
     } catch { }
 }
 
@@ -52,13 +56,12 @@ function Get-AppText {
 function Get-RunFile {
     # The admin prompt and the theme switch need a file to start. In memory mode
     # write the exact running text to one temporary file, then delete it on close.
-    if ($script:ScriptPath) { return $script:ScriptPath }
+    if ($script:TempRunFile -and (Test-Path -LiteralPath $script:TempRunFile)) { return $script:TempRunFile }
+    if ($script:ScriptPath -and (Test-Path -LiteralPath $script:ScriptPath)) { return $script:ScriptPath }
     if (-not $script:AppText) { return $null }
-    if (-not $script:TempRunFile) {
-        $file = Join-Path $script:TempRoot ('jpo-run-' + [guid]::NewGuid().ToString('N') + '.ps1')
-        [IO.File]::WriteAllText($file, $script:AppText, [Text.Encoding]::ASCII)
-        $script:TempRunFile = $file
-    }
+    $file = Join-Path $script:TempRoot ('jpo-run-' + [guid]::NewGuid().ToString('N') + '.ps1')
+    [IO.File]::WriteAllText($file, $script:AppText, [Text.Encoding]::ASCII)
+    $script:TempRunFile = $file
     return $script:TempRunFile
 }
 
@@ -587,6 +590,7 @@ $script:Tweaks = @(
         foreach ($p in @($env:TEMP, "$env:SystemRoot\Temp")) {
             if (-not $p -or -not (Test-Path -LiteralPath $p)) { continue }
             Get-ChildItem -LiteralPath $p -Force -ErrorAction SilentlyContinue | ForEach-Object {
+                if ($script:TempRunFile -and [string]::Equals($_.FullName, $script:TempRunFile, [StringComparison]::OrdinalIgnoreCase)) { return }
                 try { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction Stop } catch { }
             }
         }
@@ -2226,8 +2230,15 @@ function Invoke-SelfTest {
             Write-Host 'FAIL: the launch copy does not match the running app text' -ForegroundColor Red
             $fail++
         } else {
-            Write-Host 'Launch copy: exact text written once for the admin prompt.'
             Remove-Item -LiteralPath $copy -Force -ErrorAction SilentlyContinue
+            $again = Get-RunFile
+            if (-not $again -or -not (Test-Path -LiteralPath $again) -or ((Get-Content -LiteralPath $again -Raw) -ne $script:AppText)) {
+                Write-Host 'FAIL: the app did not rebuild a deleted launch copy' -ForegroundColor Red
+                $fail++
+            } else {
+                Write-Host 'Launch copy: exact text, and rebuilt after deletion.'
+            }
+            if ($again -and (Test-Path -LiteralPath $again)) { Remove-Item -LiteralPath $again -Force -ErrorAction SilentlyContinue }
             $script:TempRunFile = $null
         }
     }

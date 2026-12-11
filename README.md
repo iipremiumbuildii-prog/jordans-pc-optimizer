@@ -44,11 +44,12 @@ In PowerShell on Windows 10 or 11:
 
 Windows asks for administrator rights. The app opens, and your terminal comes back. If you
 already opened PowerShell as administrator, the terminal stays busy until you close the window.
-Run the line again to open the latest version. If the app is already open, it comes to the front.
+To load a newer version, close the app first. If the app is already open, the line brings that
+window to the front.
 
 The saved state (theme, window position, ticks and the game list) goes to
 `%LOCALAPPDATA%\JordansPCOptimizer`, so the next run remembers it. Remove that folder to forget
-everything. Nothing else is left behind.
+everything. No other file is left behind.
 
 The command runs plain text. Read it in the repository before you run it. The app changes Windows
 settings. It comes with no warranty. Use it at your own risk.

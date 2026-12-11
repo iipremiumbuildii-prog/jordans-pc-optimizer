@@ -5,7 +5,6 @@
         powershell -ExecutionPolicy Bypass -File .\install.ps1
 
     The installer copies the files in this folder. It downloads nothing.
-    The -Offline switch is kept for old commands; every install is offline now.
 
     Undo:
         powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall
@@ -15,7 +14,7 @@
     It starts the app hidden and detached, so the terminal returns at once.
 #>
 [CmdletBinding()]
-param([switch]$Uninstall, [switch]$Offline)
+param([switch]$Uninstall)
 
 & {
     $ErrorActionPreference = 'Stop'
