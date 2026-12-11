@@ -1,0 +1,162 @@
+# Jordans PC Optimizer
+
+A Windows tweak and network panel in one PowerShell file. Warm graphite, safety amber, real
+numbers. Every change is a checkbox with a consequence written next to it, and a tag when it can
+misbehave on some PCs.
+
+## One command
+
+In PowerShell on Windows 10 or 11:
+
+```
+irm https://github.com/iipremiumbuildii-prog/jordans-pc-optimizer/raw/main/install.ps1 | iex
+```
+
+This downloads the app from the public repository, installs it for your user, and adds the `jpo`
+command. Type `jpo` in any terminal to open the window. The installer and the app are plain text;
+read either one in the repository before you run it.
+
+Run the same line again to update, or read on to install from a copy of this folder.
+
+## Start it
+
+Double-click **Start Jordans PC Optimizer.cmd**. Windows asks for administrator rights. Service and
+system changes need them.
+
+From a terminal:
+
+```
+powershell -ExecutionPolicy Bypass -File PcOptimizer.ps1
+```
+
+The app remembers its window size, position and last tab in `settings.json` next to the script.
+
+### The short command
+
+From the project folder, install it once, then type one command in any terminal:
+
+```
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+jpo
+```
+
+`jpo` starts the app and returns your terminal at once. Windows shows the administrator prompt, then
+the app window. The scan takes about 7 seconds on this PC, so the window appears after that.
+`jpo -NoElevate` opens it without the prompt, for looking only.
+
+If Windows Script Host is turned off on a managed PC, run `Start Jordans PC Optimizer.cmd` in the
+installed folder instead.
+
+The installer copies the app to `%LOCALAPPDATA%\Programs\JordansPCOptimizer` and puts a small
+`jpo.vbs` in `%LOCALAPPDATA%\Microsoft\WindowsApps`, a per-user folder that is already on PATH. The
+script starts the app with no console window and releases the terminal at once. Your saved settings are copied on the first install. Run the installer again from the project folder to update
+the installed copy. Close the app window, then remove the command and the copy with:
+
+```
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall
+```
+
+## Using it
+
+1. The app reads the PC and marks each change **Active** when it is already on.
+2. Tick what you want, or press **Select safe**. That button ticks every change without an
+   experimental tag. Game options stay off.
+3. Press **Apply N changes**. A panel asks once. **Restore point before a batch** is on by default,
+   so Windows saves a rollback point first.
+4. Press **Undo** to put Windows defaults back. It restores defaults, not your old custom values.
+
+Search filters every change from every tab. Ctrl+K opens the command palette: type a few letters,
+arrow to a result, Enter to run it or jump to it. Ctrl+Enter applies the ticked changes. F5 rescans.
+Esc clears the search or closes a layer.
+
+## Tabs
+
+| Tab | What is in it |
+|---|---|
+| All changes | every Windows change, grouped, with a count per group |
+| System | power plan, Game DVR, Game Mode, hiberfil, Fast Startup, MMCSS game task, mouse acceleration, GPU scheduling |
+| Privacy | telemetry, ad ID, Start suggestions, location, Copilot, Recall, lock screen ads, Defender samples, reporting tasks |
+| Network | Cloudflare DNS and DoH, QoS reserve, TCP tuning, LLMNR, Teredo, low-latency NIC, IP renew, full reset |
+| Games | one page per installed game, with real cover art, a speed slider and 9 Windows options |
+| Ping lab | six targets, ten pings, jitter and loss, sparkline per target, DNS race, MTU find and apply, trace route |
+| Visual | instant right-click menus and previews, animations off, file lists, extensions, classic menu, key repeat |
+| Registry | shutdown wait, app timeouts, NTFS last access and 8.3 names, long paths, icon cache, MPO, timer requests |
+| Maintenance | flush DNS, temp files, recycle bin, standby purge, shader caches, dumps, SSD trim, restore point |
+
+101 Windows changes. With 15 games found that is 236 tick boxes.
+
+## Games
+
+Games come from Steam libraries, Epic manifests, Roblox, Ubisoft and the Windows app list. Each one
+shows its Steam cover from the library cache, else the program icon, else the first letter.
+
+The **speed level** slider ticks options as it moves. Labels: off, light, balanced, fast, max. The
+nine options, lightest first:
+
+1. Ignore display scaling (25)
+2. Fullscreen optimizations off (40)
+3. High performance GPU (55)
+4. Antivirus exclusion (65)
+5. QoS priority tag (70)
+6. High CPU priority (80)
+7. High disk priority (88)
+8. Keep in memory (92)
+9. Run as administrator (100)
+
+These are Windows settings. The graphics options inside a game are not touched.
+
+## Ping lab
+
+- **Run ping test**: ten pings to `1.1.1.1`, `8.8.8.8`, `9.9.9.9`, OpenDNS, Google and Steam, with
+  average, min, max, jitter, loss and a bar per ping. The best average shows as the large readout.
+- **Time four resolvers** measures DNS query time with fresh random names, then offers **Use fastest**.
+- **Set DNS** writes Cloudflare, Google, Quad9 or OpenDNS to every connected adapter, IPv4 and IPv6,
+  and **Automatic** returns DNS to DHCP.
+- **Read adapter** shows card, link speed, IP, gateway, DNS and Wi-Fi signal.
+- **Check MTU** finds the largest packet that passes whole; **Apply MTU** writes it to the adapter.
+- **Trace route** shows the first 12 hops to Cloudflare, in the background.
+
+## Two themes
+
+**Panel** is the default: warm graphite, amber accent. **Paper** is a light theme designed for the
+same palette, not an inversion. Use the switch at the bottom of the sidebar. The app reopens to
+redraw every colour; your ticks and window position stay.
+
+## Design notes
+
+- Type: Bahnschrift for headings, Corbel for text, Cascadia Mono or Consolas for numbers, paths and
+  the log. Body text is 13px. Numbers in the ping table and counters are monospaced.
+- Palette: warm neutrals, one amber accent used only for the primary action, the active tab mark and
+  the Active tag. Risk tags use amber for medium and clay for high. Nothing is encoded by colour
+  alone; each tag has a word.
+- Depth: 1px hairlines and surface steps. Shadows only on the palette and dialog layers.
+- Shape: 4px corners on panels and buttons, 2px on checkboxes and tags. 4/8 spacing.
+- Signature element: a three-tick calibration mark beside each section heading, reused in the
+  header mark.
+- Motion: only state changes. The app respects the **Reduce motion** setting and skips the toast
+  delay when it is on.
+
+## Safety
+
+- Every change has Apply and Undo. Undo restores Windows defaults.
+- A restore point before a batch is on by default. If System Restore is off, the log says the point
+  was skipped.
+- Select safe skips every experimental item and every game option.
+- Only named, harmless services are touched. Defender, audio, network and Xbox sign-in are not
+  changed by any bulk button.
+- No telemetry. The log is a plain text file in `logs`.
+
+## What it does not do
+
+No process killer, driver updater, software updater, debloat removal, disk treemap, bcdedit timer
+edits, MSI-mode edits or interrupt-affinity edits. Those need a benchmark per PC and a recovery plan.
+
+## Developer checks
+
+```
+powershell -ExecutionPolicy Bypass -File PcOptimizer.ps1 -SelfTest                 # tweak table and XAML
+powershell -ExecutionPolicy Bypass -File PcOptimizer.ps1 -SmokeTest               # builds every tab plus the palette
+powershell -ExecutionPolicy Bypass -File PcOptimizer.ps1 -NoElevate -SliderTest   # moves a game slider and checks the boxes
+powershell -ExecutionPolicy Bypass -File PcOptimizer.ps1 -NoElevate -SearchTest   # search narrows and empties correctly
+powershell -ExecutionPolicy Bypass -File PcOptimizer.ps1 -NoElevate -StartTab Games
+```

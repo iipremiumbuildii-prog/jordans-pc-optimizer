@@ -1,0 +1,137 @@
+<#
+    Installs Jordans PC Optimizer for the current user and adds the "jpo" command.
+
+    From the web:
+        irm https://github.com/iipremiumbuildii-prog/jordans-pc-optimizer/raw/main/install.ps1 | iex
+
+    From a copy of this folder:
+        powershell -ExecutionPolicy Bypass -File .\install.ps1
+
+    Undo, either way:
+        ... -Uninstall
+
+    The app goes to %LOCALAPPDATA%\Programs\JordansPCOptimizer.
+    jpo.vbs goes to %LOCALAPPDATA%\Microsoft\WindowsApps, a per-user folder on PATH.
+    It starts the app hidden and detached, so the terminal returns at once.
+#>
+[CmdletBinding()]
+param([switch]$Uninstall)
+
+& {
+    $ErrorActionPreference = 'Stop'
+    $rawBase = 'https://raw.githubusercontent.com/iipremiumbuildii-prog/jordans-pc-optimizer/main'
+    $installDir = Join-Path $env:LOCALAPPDATA 'Programs\JordansPCOptimizer'
+    $shimDir = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps'
+    $shim = Join-Path $shimDir 'jpo.vbs'
+    $oldShim = Join-Path $shimDir 'jpo.cmd'
+
+    if ($Uninstall) {
+        $open = @(Get-Process -Name powershell -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -eq 'Jordans PC Optimizer' })
+        if ($open.Count -gt 0) {
+            Write-Host ''
+            Write-Host 'Jordans PC Optimizer is open. Close its window, then run this again with -Uninstall.'
+            Write-Host ''
+            return
+        }
+        if (Test-Path -LiteralPath $shim) { Remove-Item -LiteralPath $shim -Force }
+        if (Test-Path -LiteralPath $oldShim) { Remove-Item -LiteralPath $oldShim -Force }
+        if (Test-Path -LiteralPath $installDir) { Remove-Item -LiteralPath $installDir -Recurse -Force }
+        Write-Host ''
+        Write-Host 'Removed the jpo command and the installed copy, with its settings and logs.'
+        Write-Host ''
+        return
+    }
+
+    if (-not (Test-Path -LiteralPath $shimDir)) {
+        Write-Host ''
+        Write-Host 'The per-user WindowsApps folder is missing, so the jpo command cannot be placed on PATH.'
+        Write-Host 'Use Start Jordans PC Optimizer.cmd from the app folder instead.'
+        Write-Host ''
+        return
+    }
+
+    $localApp = $null
+    if ($PSScriptRoot) {
+        $candidate = Join-Path $PSScriptRoot 'PcOptimizer.ps1'
+        if (Test-Path -LiteralPath $candidate) { $localApp = $candidate }
+    }
+
+    $temp = Join-Path $env:TEMP ('jpo-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $temp -Force | Out-Null
+    $app = $localApp
+    $readme = $null
+
+    try {
+        if (-not $app) {
+            Write-Host 'Downloading Jordans PC Optimizer...'
+            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+            $app = Join-Path $temp 'PcOptimizer.ps1'
+            Invoke-WebRequest -Uri "$rawBase/PcOptimizer.ps1" -OutFile $app -UseBasicParsing
+            $readme = Join-Path $temp 'README.md'
+            try { Invoke-WebRequest -Uri "$rawBase/README.md" -OutFile $readme -UseBasicParsing } catch { $readme = $null }
+        } elseif (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'README.md')) {
+            $readme = Join-Path $PSScriptRoot 'README.md'
+        }
+
+        $newInstall = -not (Test-Path -LiteralPath $installDir)
+        New-Item -ItemType Directory -Path $installDir -Force | Out-Null
+        Copy-Item -LiteralPath $app -Destination (Join-Path $installDir 'PcOptimizer.ps1') -Force
+        if ($readme) { Copy-Item -LiteralPath $readme -Destination (Join-Path $installDir 'README.md') -Force }
+
+        $launcher = @'
+@echo off
+title Jordans PC Optimizer
+cd /d "%~dp0"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "%~dp0PcOptimizer.ps1"
+if errorlevel 1 pause
+'@
+        Set-Content -LiteralPath (Join-Path $installDir 'Start Jordans PC Optimizer.cmd') -Value $launcher -Encoding ASCII
+
+        if ($newInstall -and $PSScriptRoot) {
+            $userSettings = Join-Path $PSScriptRoot 'settings.json'
+            if (Test-Path -LiteralPath $userSettings) {
+                Copy-Item -LiteralPath $userSettings -Destination (Join-Path $installDir 'settings.json') -Force
+            }
+        }
+
+        $vbsApp = Join-Path $installDir 'PcOptimizer.ps1'
+        $body = @"
+' jpo - starts Jordans PC Optimizer hidden and detached, so the terminal returns at once.
+Set shell = CreateObject("WScript.Shell")
+app = "$vbsApp"
+cmd = "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File """ & app & """"
+For Each item In WScript.Arguments
+  cmd = cmd & " " & item
+Next
+shell.Run cmd, 0, False
+"@
+        Set-Content -LiteralPath $shim -Value $body -Encoding ASCII
+        if (Test-Path -LiteralPath $oldShim) { Remove-Item -LiteralPath $oldShim -Force }
+    } catch {
+        Write-Host ''
+        Write-Host ('Install failed: ' + $_.Exception.Message)
+        Write-Host 'Check your connection and the address, then try again.'
+        Write-Host ''
+        return
+    } finally {
+        if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Recurse -Force }
+    }
+
+    $onPath = ($env:PATH -split ';' | Where-Object { $_.TrimEnd('\') -ieq $shimDir.TrimEnd('\') }).Count -gt 0
+    Write-Host ''
+    Write-Host 'Jordans PC Optimizer is installed for this user.'
+    Write-Host "  App:     $installDir\PcOptimizer.ps1"
+    Write-Host "  Command: $shim"
+    Write-Host ''
+    Write-Host 'Open a terminal and type:'
+    Write-Host ''
+    Write-Host '    jpo'
+    Write-Host ''
+    Write-Host 'The app window opens after the administrator prompt. jpo -NoElevate skips that prompt.'
+    Write-Host "If Windows Script Host is turned off on this PC, use $installDir\Start Jordans PC Optimizer.cmd instead."
+    if (-not $onPath) {
+        Write-Host ''
+        Write-Host "Note: $shimDir is not on PATH. Add it to PATH, then open a new terminal and type jpo."
+    }
+    Write-Host ''
+}

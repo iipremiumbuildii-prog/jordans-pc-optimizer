@@ -1,0 +1,4035 @@
+#requires -version 5.1
+<#
+    Jordans PC Optimizer
+    --------------------
+    A single-file Windows optimizer with a dark WPF interface.
+    Every change is a checkbox with a risk badge. Changes marked
+    EXPERIMENTAL can break things on some machines, so try them one at a time.
+
+    Run:  Right-click "Start Jordans PC Optimizer.cmd" -> Run
+    Test: powershell -File PcOptimizer.ps1 -SelfTest
+#>
+[CmdletBinding()]
+param([switch]$SelfTest, [switch]$SmokeTest, [switch]$NoElevate, [switch]$SliderTest, [switch]$SearchTest, [string]$StartTab = 'All')
+
+$ErrorActionPreference = 'Stop'
+$script:Root = $PSScriptRoot
+if (-not $script:Root) { $script:Root = (Get-Location).Path }
+$script:LogDir = Join-Path $script:Root 'logs'
+if (-not (Test-Path -LiteralPath $script:LogDir)) { New-Item -ItemType Directory -Path $script:LogDir -Force | Out-Null }
+$script:LogPath = Join-Path $script:LogDir ('optimizer-{0}.log' -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
+
+$script:State = @{}      # checkbox state, id -> bool
+$script:Search = ''
+$script:DetectCache = @{}   # tweak id -> applied (true/false)
+$script:MpExclusions = @()
+$script:QosPolicies = @()
+$script:Applied = @{}    # detected state, id -> bool
+$script:Filter = 'All'
+$script:Busy = $false
+$script:LogBox = $null
+$script:Status = $null
+$script:FastestDns = $null
+
+# ---------------------------------------------------------------- logging
+
+function Write-Log {
+    param([string]$Message, [string]$Level = 'info')
+    $line = '[{0}] {1}' -f (Get-Date -Format 'HH:mm:ss'), $Message
+    try { Add-Content -LiteralPath $script:LogPath -Value $line -Encoding UTF8 } catch { }
+    if ($script:LogBox) {
+        try {
+            $script:LogBox.AppendText($line + "`r`n")
+            $script:LogBox.ScrollToEnd()
+        } catch { }
+    }
+    Write-Verbose $line
+}
+
+# ---------------------------------------------------------------- helpers
+
+function Set-RegValue {
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][string]$Name,
+        $Value,
+        [string]$Kind = 'DWord'
+    )
+    if (-not (Test-Path -LiteralPath $Path)) { New-Item -Path $Path -Force | Out-Null }
+    New-ItemProperty -LiteralPath $Path -Name $Name -Value $Value -PropertyType $Kind -Force | Out-Null
+}
+
+function Get-RegValue {
+    param([string]$Path, [string]$Name)
+    try {
+        $key = Get-ItemProperty -LiteralPath $Path -ErrorAction Stop
+        if ($key.PSObject.Properties.Name -contains $Name) { return $key.$Name }
+    } catch { }
+    return $null
+}
+
+function Remove-RegValue {
+    param([string]$Path, [string]$Name)
+    try { Remove-ItemProperty -LiteralPath $Path -Name $Name -ErrorAction Stop } catch { }
+}
+
+function Set-Svc {
+    param([string]$Name, [string]$StartupType, [switch]$Stop)
+    $svc = Get-Service -Name $Name -ErrorAction SilentlyContinue
+    if (-not $svc) { return }
+    Set-Service -Name $Name -StartupType $StartupType -ErrorAction SilentlyContinue | Out-Null
+    if ($Stop -and $svc.Status -eq 'Running') {
+        Stop-Service -Name $Name -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function DoEvents {
+    try { [System.Windows.Forms.Application]::DoEvents() } catch { }
+}
+
+# ---------------------------------------------------------------- tweak model
+
+function New-Tweak {
+    param(
+        [Parameter(Mandatory)][string]$Id,
+        [Parameter(Mandatory)][string]$Name,
+        [Parameter(Mandatory)][string]$Cat,
+        [Parameter(Mandatory)][string]$Desc,
+        [string]$Risk = 'Low',
+        [switch]$Exp,
+        [switch]$OneShot,
+        [string]$Note = '',
+        [scriptblock]$Detect,
+        [scriptblock]$Apply,
+        [scriptblock]$Undo
+    )
+    [pscustomobject]@{
+        Id      = $Id
+        Name    = $Name
+        Cat     = $Cat
+        Desc    = $Desc
+        Risk    = $Risk
+        Exp     = [bool]$Exp
+        OneShot = [bool]$OneShot
+        Note    = $Note
+        Detect  = $Detect
+        Apply   = $Apply
+        Undo    = $Undo
+    }
+}
+
+# ---------------------------------------------------------------- the tweaks
+
+$script:Tweaks = @(
+
+    # ---------------- System ----------------
+    New-Tweak -Id 'ultimate-plan' -Name 'Ultimate Performance power plan' -Cat 'System' -Risk 'Low' -Desc 'Unlocks the hidden power plan that keeps CPU and disk at full speed. Biased toward speed, not battery life.' -Note 'Laptops on battery will drain faster.' -Detect {
+        (powercfg /getactivescheme) -match 'e9a42b02'
+    } -Apply {
+        $g = 'e9a42b02-d5df-448d-aa00-03f14749eb61'
+        & powercfg /setactive $g 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            & powercfg -duplicatescheme $g 2>&1 | Out-Null
+            & powercfg /setactive $g 2>&1 | Out-Null
+        }
+        if ((powercfg /getactivescheme) -notmatch 'e9a42b02') { throw 'This Windows build refused the Ultimate Performance plan.' }
+    } -Undo {
+        & powercfg /setactive '381b4222-f694-41f0-9685-ff5bb260df2e' 2>&1 | Out-Null
+    }
+
+    New-Tweak -Id 'game-dvr' -Name 'Turn off Game DVR background recording' -Cat 'System' -Risk 'Low' -Desc 'Stops the Xbox recorder from capturing the screen in the background. Frees some GPU and disk time during games.' -Detect {
+        (Get-RegValue 'HKCU:\System\GameConfigStore' 'GameDVR_Enabled') -eq 0
+    } -Apply {
+        Set-RegValue 'HKCU:\System\GameConfigStore' 'GameDVR_Enabled' 0
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\GameDVR' 'AppCaptureEnabled' 0
+        Set-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\GameDVR' 'AllowGameDVR' 0
+    } -Undo {
+        Set-RegValue 'HKCU:\System\GameConfigStore' 'GameDVR_Enabled' 1
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\GameDVR' 'AppCaptureEnabled' 1
+        Remove-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\GameDVR' 'AllowGameDVR'
+    }
+
+    New-Tweak -Id 'visual-fx' -Name 'Windows effects tuned for speed' -Cat 'System' -Risk 'Low' -Desc 'Switches window animations and shadows to the performance preset. Menus open faster on slow machines.' -Note 'Sign out to see the full effect.' -Detect {
+        (Get-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects' 'VisualFXSetting') -eq 2
+    } -Apply {
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects' 'VisualFXSetting' 2
+    } -Undo {
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects' 'VisualFXSetting' 0
+    }
+
+    New-Tweak -Id 'menu-delay' -Name 'Instant right-click menus' -Cat 'Visual' -Risk 'Low' -Desc 'Removes the pause before Start menus and context menus appear. Small change, easy to feel.' -Detect {
+        "$(Get-RegValue 'HKCU:\Control Panel\Desktop' 'MenuShowDelay')" -eq '0'
+    } -Apply {
+        Set-RegValue 'HKCU:\Control Panel\Desktop' 'MenuShowDelay' '0' -Kind String
+    } -Undo {
+        Set-RegValue 'HKCU:\Control Panel\Desktop' 'MenuShowDelay' '400' -Kind String
+    }
+
+    New-Tweak -Id 'startup-delay' -Name 'Remove startup app delay' -Cat 'System' -Risk 'Low' -Desc 'Windows waits about 10 seconds before it starts your startup programs. This removes that wait.' -Detect {
+        (Get-RegValue 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Serialize' 'StartupDelayInMSec') -eq 0
+    } -Apply {
+        Set-RegValue 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Serialize' 'StartupDelayInMSec' 0
+    } -Undo {
+        Set-RegValue 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Serialize' 'StartupDelayInMSec' 10000
+    }
+
+    New-Tweak -Id 'hibernate-off' -Name 'Turn off hibernation (frees disk space)' -Cat 'System' -Risk 'Low' -Desc 'Deletes hiberfil.sys, which is often many GB, and also turns off Fast Startup.' -Note 'Fast Startup is a cause of "shutdown did not really shut down" bugs.' -Detect {
+        (Get-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\Power' 'HibernateEnabled') -eq 0
+    } -Apply {
+        & powercfg /h off 2>&1 | Out-Null
+    } -Undo {
+        & powercfg /h on 2>&1 | Out-Null
+    }
+
+    New-Tweak -Id 'sysmain-off' -Name 'Disable SysMain (Superfetch) service' -Cat 'System' -Risk 'Medium' -Exp -Desc 'SysMain preloads programs into RAM. On an SSD many people say it is not needed and it uses CPU and disk.' -Note 'Experimental: can make app launches slower on a slow HDD.' -Detect {
+        (Get-Service SysMain -ErrorAction SilentlyContinue).StartType -eq 'Disabled'
+    } -Apply {
+        Set-Svc -Name 'SysMain' -StartupType Disabled -Stop
+    } -Undo {
+        Set-Svc -Name 'SysMain' -StartupType Automatic
+        Start-Service SysMain -ErrorAction SilentlyContinue
+    }
+
+    New-Tweak -Id 'search-index-off' -Name 'Disable Windows Search indexing' -Cat 'System' -Risk 'Medium' -Exp -Desc 'Stops the indexer from reading files in the background. Cuts disk writes on busy machines.' -Note 'Experimental: Start menu and Explorer search become slower and may miss files.' -Detect {
+        (Get-Service WSearch -ErrorAction SilentlyContinue).StartType -eq 'Disabled'
+    } -Apply {
+        Set-Svc -Name 'WSearch' -StartupType Disabled -Stop
+    } -Undo {
+        Set-Svc -Name 'WSearch' -StartupType Automatic
+        Start-Service WSearch -ErrorAction SilentlyContinue
+    }
+
+    # ---------------- Privacy ----------------
+    New-Tweak -Id 'telemetry' -Name 'Stop Windows telemetry' -Cat 'Privacy' -Risk 'Low' -Desc 'Sets the diagnostic data level to the minimum and disables the telemetry services.' -Detect {
+        (Get-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection' 'AllowTelemetry') -eq 0
+    } -Apply {
+        Set-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection' 'AllowTelemetry' 0
+        Set-Svc -Name 'DiagTrack' -StartupType Disabled -Stop
+        Set-Svc -Name 'dmwappushservice' -StartupType Disabled -Stop
+    } -Undo {
+        Set-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection' 'AllowTelemetry' 1
+        Set-Svc -Name 'DiagTrack' -StartupType Automatic
+        Start-Service DiagTrack -ErrorAction SilentlyContinue
+        Set-Svc -Name 'dmwappushservice' -StartupType Manual
+    }
+
+    New-Tweak -Id 'ad-id' -Name 'Turn off the advertising ID' -Cat 'Privacy' -Risk 'Low' -Desc 'Apps can no longer use one shared ID to follow you between apps.' -Detect {
+        (Get-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\AdvertisingInfo' 'Enabled') -eq 0
+    } -Apply {
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\AdvertisingInfo' 'Enabled' 0
+    } -Undo {
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\AdvertisingInfo' 'Enabled' 1
+    }
+
+    New-Tweak -Id 'web-search' -Name 'Remove web results from Start search' -Cat 'Privacy' -Risk 'Low' -Desc 'Start search stops sending what you type to Bing. Local results only.' -Note 'Search becomes faster because it needs no network round trip.' -Detect {
+        (Get-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Search' 'BingSearchEnabled') -eq 0
+    } -Apply {
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Search' 'BingSearchEnabled' 0
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Search' 'CortanaConsent' 0
+        Set-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Search' 'DisableWebSearch' 1
+        Set-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Search' 'ConnectedSearchUseWeb' 0
+    } -Undo {
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Search' 'BingSearchEnabled' 1
+        Remove-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Search' 'DisableWebSearch'
+        Remove-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Windows Search' 'ConnectedSearchUseWeb'
+    }
+
+    New-Tweak -Id 'activity-history' -Name 'Turn off activity history' -Cat 'Privacy' -Risk 'Low' -Desc 'Windows stops collecting and uploading a log of the apps you open.' -Detect {
+        (Get-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\System' 'EnableActivityFeed') -eq 0
+    } -Apply {
+        Set-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\System' 'EnableActivityFeed' 0
+        Set-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\System' 'PublishUserActivities' 0
+        Set-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\System' 'UploadUserActivities' 0
+    } -Undo {
+        Set-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\System' 'EnableActivityFeed' 1
+        Set-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\System' 'PublishUserActivities' 1
+        Set-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\System' 'UploadUserActivities' 1
+    }
+
+    New-Tweak -Id 'suggestions' -Name 'Stop suggested apps and tips' -Cat 'Privacy' -Risk 'Low' -Desc 'Windows stops installing promoted apps and showing "tips" in Settings and the Start menu.' -Detect {
+        (Get-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' 'SystemPaneSuggestionsEnabled') -eq 0
+    } -Apply {
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' 'SystemPaneSuggestionsEnabled' 0
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' 'SubscribedContent-338389Enabled' 0
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' 'SilentInstalledAppsEnabled' 0
+    } -Undo {
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' 'SystemPaneSuggestionsEnabled' 1
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' 'SubscribedContent-338389Enabled' 1
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' 'SilentInstalledAppsEnabled' 1
+    }
+
+    New-Tweak -Id 'delivery-opt' -Name 'Stop update uploads to other PCs' -Cat 'Privacy' -Risk 'Low' -Desc 'Windows Update stops using your upload speed to send updates to strangers.' -Detect {
+        (Get-RegValue 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\DeliveryOptimization\Config' 'DODownloadMode') -eq 0
+    } -Apply {
+        Set-RegValue 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\DeliveryOptimization\Config' 'DODownloadMode' 0
+    } -Undo {
+        Set-RegValue 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\DeliveryOptimization\Config' 'DODownloadMode' 1
+    }
+
+    # ---------------- Network ----------------
+    New-Tweak -Id 'dns-cloudflare' -Name 'Use Cloudflare DNS (1.1.1.1)' -Cat 'Network' -Risk 'Medium' -Desc 'Sets every connected adapter to Cloudflare DNS. Often faster resolution than the router default.' -Note 'Undo puts the adapters back to automatic (DHCP) DNS.' -Detect {
+        @(Get-DnsClientServerAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+            Where-Object { $_.ServerAddresses -contains '1.1.1.1' }).Count -gt 0
+    } -Apply {
+        $adapters = @(Get-NetAdapter -Physical -ErrorAction Stop | Where-Object { $_.Status -eq 'Up' })
+        if ($adapters.Count -eq 0) { throw 'No connected network adapter was found.' }
+        foreach ($a in $adapters) {
+            Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ServerAddresses @('1.1.1.1', '1.0.0.1') -ErrorAction Stop
+        }
+        Clear-DnsClientCache
+    } -Undo {
+        foreach ($a in @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' })) {
+            Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ResetServerAddresses -ErrorAction SilentlyContinue
+        }
+        Clear-DnsClientCache
+    }
+
+    New-Tweak -Id 'qos-reserve' -Name 'Release the QoS reserved bandwidth' -Cat 'Network' -Risk 'Low' -Desc 'Windows keeps 20 percent of the link for QoS. Real traffic rarely needs it.' -Note 'Matters most on slow links.' -Detect {
+        (Get-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Psched' 'NonBestEffortLimit') -eq 0
+    } -Apply {
+        Set-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Psched' 'NonBestEffortLimit' 0
+    } -Undo {
+        Remove-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Psched' 'NonBestEffortLimit'
+    }
+
+    New-Tweak -Id 'ipv6-off' -Name 'Disable IPv6' -Cat 'Network' -Risk 'High' -Exp -Desc 'Removes IPv6. Some people see lower latency, mostly through DNS lookups that no longer wait for IPv6.' -Note 'Experimental: breaks IPv6-only networks and some VPNs. Needs a restart.' -Detect {
+        (Get-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters' 'DisabledComponents') -eq 255
+    } -Apply {
+        Set-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters' 'DisabledComponents' 255
+    } -Undo {
+        Set-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters' 'DisabledComponents' 0
+    }
+
+    # ---------------- Ping ----------------
+    New-Tweak -Id 'nagle-off' -Name 'Turn off Nagle (send small packets at once)' -Cat 'Ping' -Risk 'Medium' -Exp -Desc 'Stops Windows from grouping small packets. Cuts delay in games and remote desktop.' -Note 'Experimental: can lower throughput on file copies. Test your game before you keep it. Needs a restart.' -Detect {
+        @(Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces' -ErrorAction SilentlyContinue |
+            Where-Object { (Get-RegValue $_.PSPath 'TcpAckFrequency') -eq 1 }).Count -gt 0
+    } -Apply {
+        $base = 'HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces'
+        $keys = @(Get-ChildItem $base -ErrorAction Stop)
+        if ($keys.Count -eq 0) { throw 'No TCP/IP interface keys were found.' }
+        foreach ($k in $keys) {
+            Set-RegValue $k.PSPath 'TcpAckFrequency' 1
+            Set-RegValue $k.PSPath 'TCPNoDelay' 1
+        }
+    } -Undo {
+        $base = 'HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces'
+        foreach ($k in @(Get-ChildItem $base -ErrorAction SilentlyContinue)) {
+            Remove-RegValue $k.PSPath 'TcpAckFrequency'
+            Remove-RegValue $k.PSPath 'TCPNoDelay'
+        }
+    }
+
+    New-Tweak -Id 'net-throttle' -Name 'Remove network throttling limit' -Cat 'Ping' -Risk 'Medium' -Exp -Desc 'Windows slows network traffic while media plays. This turns that limit off.' -Note 'Experimental: also raises multimedia scheduling priority.' -Detect {
+        $v = Get-RegValue 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile' 'NetworkThrottlingIndex'
+        ($v -eq -1) -or ($v -eq 4294967295)
+    } -Apply {
+        Set-RegValue 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile' 'NetworkThrottlingIndex' -1
+        Set-RegValue 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile' 'SystemResponsiveness' 0
+    } -Undo {
+        Set-RegValue 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile' 'NetworkThrottlingIndex' 10
+        Set-RegValue 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile' 'SystemResponsiveness' 20
+    }
+
+    # ---------------- Maintenance (actions) ----------------
+    New-Tweak -Id 'flush-dns' -Name 'Flush DNS and ARP caches' -Cat 'Maintenance' -OneShot -Risk 'Low' -Desc 'Clears old name lookups. Run this after a DNS change or a stuck website.' -Apply {
+        Clear-DnsClientCache
+        & ipconfig /flushdns 2>&1 | Out-Null
+        & arp -d * 2>&1 | Out-Null
+    }
+
+    New-Tweak -Id 'clear-temp' -Name 'Delete temporary files' -Cat 'Maintenance' -OneShot -Risk 'Low' -Desc 'Removes files from your temp folder and the Windows temp folder. Reports how much space came back.' -Apply {
+        $drive = [System.IO.Path]::GetPathRoot($env:SystemDrive + '\')
+        $free1 = (Get-PSDrive -Name ($env:SystemDrive.TrimEnd(':'))).Free
+        foreach ($p in @($env:TEMP, "$env:SystemRoot\Temp")) {
+            if (-not $p -or -not (Test-Path -LiteralPath $p)) { continue }
+            Get-ChildItem -LiteralPath $p -Force -ErrorAction SilentlyContinue | ForEach-Object {
+                try { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction Stop } catch { }
+            }
+        }
+        $free2 = (Get-PSDrive -Name ($env:SystemDrive.TrimEnd(':'))).Free
+        $mb = [math]::Round(($free2 - $free1) / 1MB, 1)
+        Write-Log ("Temp cleanup freed about {0} MB." -f $mb)
+    }
+
+    New-Tweak -Id 'restore-point' -Name 'Create a System Restore point' -Cat 'Maintenance' -OneShot -Risk 'Low' -Desc 'Saves the current Windows settings so you can roll back. Do this before you apply a big batch.' -Apply {
+        Enable-ComputerRestore -Drive "$env:SystemDrive\" -ErrorAction Stop
+        Checkpoint-Computer -Description 'Jordans PC Optimizer' -RestorePointType 'MODIFY_SETTINGS' -ErrorAction Stop
+    }
+
+    # ---------------- more System options ----------------
+    New-Tweak -Id 'transparency-off' -Name 'Turn off window transparency' -Cat 'Visual' -Risk 'Low' -Desc 'Removes the see-through Start menu and taskbar effect. Less GPU work on weak cards.' -Detect {
+        (Get-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Themes\Personalize' 'EnableTransparency') -eq 0
+    } -Apply {
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Themes\Personalize' 'EnableTransparency' 0
+    } -Undo {
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Themes\Personalize' 'EnableTransparency' 1
+    }
+
+    New-Tweak -Id 'background-apps-off' -Name 'Stop apps running in the background' -Cat 'System' -Risk 'Medium' -Desc 'Stops Store apps from waking up after you close the window. Frees RAM and some CPU.' -Note 'Some apps stop syncing until you open them again.' -Detect {
+        (Get-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\BackgroundAccessApplications' 'GlobalUserDisabled') -eq 1
+    } -Apply {
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\BackgroundAccessApplications' 'GlobalUserDisabled' 1
+        Set-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\AppPrivacy' 'LetAppsRunInBackground' 2
+    } -Undo {
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\BackgroundAccessApplications' 'GlobalUserDisabled' 0
+        Remove-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\AppPrivacy' 'LetAppsRunInBackground'
+    }
+
+    New-Tweak -Id 'game-mode-on' -Name 'Turn on Game Mode' -Cat 'System' -Risk 'Low' -Desc 'Gives the running game more CPU time and holds back some background work while you play.' -Detect {
+        (Get-RegValue 'HKCU:\SOFTWARE\Microsoft\GameBar' 'AutoGameModeEnabled') -eq 1
+    } -Apply {
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\GameBar' 'AutoGameModeEnabled' 1
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\GameBar' 'AllowAutoGameMode' 1
+    } -Undo {
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\GameBar' 'AutoGameModeEnabled' 0
+    }
+
+    New-Tweak -Id 'widgets-off' -Name 'Remove the Widgets button' -Cat 'System' -Risk 'Low' -Desc 'The Widgets panel loads a web page in the background. Removing it saves RAM and data.' -Detect {
+        (Get-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'TaskbarDa') -eq 0
+    } -Apply {
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'TaskbarDa' 0
+    } -Undo {
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'TaskbarDa' 1
+    }
+
+    New-Tweak -Id 'classic-menu' -Name 'Restore the old right-click menu' -Cat 'Visual' -Risk 'Low' -Desc 'Brings back the long Windows 10 right-click menu instead of the short Windows 11 one.' -Note 'Restart Explorer, or sign out, to see the change.' -Detect {
+        Test-Path -LiteralPath 'HKCU:\SOFTWARE\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\InprocServer32'
+    } -Apply {
+        $k = 'HKCU:\SOFTWARE\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\InprocServer32'
+        if (-not (Test-Path -LiteralPath $k)) { New-Item -Path $k -Force | Out-Null }
+        $item = Get-Item -LiteralPath $k
+        $item.SetValue('', '')
+        $item.Close()
+    } -Undo {
+        Remove-Item -LiteralPath 'HKCU:\SOFTWARE\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}' -Recurse -Force -ErrorAction SilentlyContinue
+    }
+
+    New-Tweak -Id 'min-animate-off' -Name 'Turn off window open and close animation' -Cat 'Visual' -Risk 'Medium' -Exp -Desc 'Windows stops animating windows as they open. It can feel faster on a slow PC.' -Note 'Experimental: many people think the desktop then feels less smooth.' -Detect {
+        "$(Get-RegValue 'HKCU:\Control Panel\Desktop\WindowMetrics' 'MinAnimate')" -eq '0'
+    } -Apply {
+        Set-RegValue 'HKCU:\Control Panel\Desktop\WindowMetrics' 'MinAnimate' '0' -Kind String
+    } -Undo {
+        Set-RegValue 'HKCU:\Control Panel\Desktop\WindowMetrics' 'MinAnimate' '1' -Kind String
+    }
+
+    New-Tweak -Id 'wer-off' -Name 'Turn off Windows Error Reporting' -Cat 'System' -Risk 'Medium' -Desc 'Stops the service that collects crash reports and sends them to Microsoft.' -Detect {
+        (Get-Service WerSvc -ErrorAction SilentlyContinue).StartType -eq 'Disabled'
+    } -Apply {
+        Set-Svc -Name 'WerSvc' -StartupType Disabled -Stop
+    } -Undo {
+        Set-Svc -Name 'WerSvc' -StartupType Manual
+    }
+
+    # ---------------- more Privacy options ----------------
+    New-Tweak -Id 'location-off' -Name 'Turn off location tracking' -Cat 'Privacy' -Risk 'Medium' -Exp -Desc 'Stops Windows, apps and the device finder from asking for your location.' -Note 'Experimental: Find My Device and weather in the lock screen stop working.' -Detect {
+        (Get-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\LocationAndSensors' 'DisableLocation') -eq 1
+    } -Apply {
+        Set-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\LocationAndSensors' 'DisableLocation' 1
+    } -Undo {
+        Remove-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\LocationAndSensors' 'DisableLocation'
+    }
+
+    New-Tweak -Id 'copilot-off' -Name 'Turn off Copilot' -Cat 'Privacy' -Risk 'Low' -Desc 'Removes the Copilot button and stops the Copilot process from starting.' -Detect {
+        (Get-RegValue 'HKCU:\SOFTWARE\Policies\Microsoft\Windows\WindowsCopilot' 'TurnOffWindowsCopilot') -eq 1
+    } -Apply {
+        Set-RegValue 'HKCU:\SOFTWARE\Policies\Microsoft\Windows\WindowsCopilot' 'TurnOffWindowsCopilot' 1
+    } -Undo {
+        Remove-RegValue 'HKCU:\SOFTWARE\Policies\Microsoft\Windows\WindowsCopilot' 'TurnOffWindowsCopilot'
+    }
+
+    New-Tweak -Id 'spotlight-off' -Name 'Turn off lock screen tips and ads' -Cat 'Privacy' -Risk 'Low' -Desc 'Stops Windows Spotlight from downloading pictures and promoted text to the lock screen.' -Detect {
+        (Get-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' 'RotatingLockScreenOverlayEnabled') -eq 0
+    } -Apply {
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' 'RotatingLockScreenOverlayEnabled' 0
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' 'SubscribedContent-338387Enabled' 0
+    } -Undo {
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' 'RotatingLockScreenOverlayEnabled' 1
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' 'SubscribedContent-338387Enabled' 1
+    }
+
+    New-Tweak -Id 'search-highlights-off' -Name 'Turn off search highlights' -Cat 'Privacy' -Risk 'Low' -Desc 'Removes the daily picture and promoted links from the Start menu search box.' -Detect {
+        (Get-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\SearchSettings' 'IsDynamicSearchBoxEnabled') -eq 0
+    } -Apply {
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\SearchSettings' 'IsDynamicSearchBoxEnabled' 0
+    } -Undo {
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\SearchSettings' 'IsDynamicSearchBoxEnabled' 1
+    }
+
+    # ---------------- more Network options ----------------
+    New-Tweak -Id 'llmnr-off' -Name 'Turn off LLMNR name lookups' -Cat 'Network' -Risk 'Medium' -Exp -Desc 'Windows stops shouting name requests to the whole local network. Fewer wasted lookups.' -Note 'Experimental: some old home shares stop being found by name. IP addresses still work.' -Detect {
+        (Get-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Services\Dnscache\Parameters' 'EnableMulticast') -eq 0
+    } -Apply {
+        Set-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Services\Dnscache\Parameters' 'EnableMulticast' 0
+    } -Undo {
+        Set-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Services\Dnscache\Parameters' 'EnableMulticast' 1
+    }
+
+    New-Tweak -Id 'teredo-off' -Name 'Turn off Teredo (old IPv6 tunnel)' -Cat 'Network' -Risk 'Medium' -Exp -Desc 'Stops an extra IPv6 tunnel service that is not needed on most home networks.' -Detect {
+        (netsh interface teredo show state) -match 'disabled'
+    } -Apply {
+        & netsh interface teredo set state disabled 2>&1 | Out-Null
+    } -Undo {
+        & netsh interface teredo set state default 2>&1 | Out-Null
+    }
+
+    New-Tweak -Id 'tcp-tune' -Name 'Set standard TCP tuning' -Cat 'Network' -Risk 'Low' -Desc 'Sets receive window auto-tuning to normal and turns on receive scaling. Good default for a home link.' -Detect {
+        $g = (netsh int tcp show global) -join "`n"
+        ($g -match 'Receive Window Auto-Tuning Level\s*:\s*normal') -and ($g -match 'Receive-Side Scaling State\s*:\s*enabled')
+    } -Apply {
+        & netsh int tcp set global autotuninglevel=normal 2>&1 | Out-Null
+        & netsh int tcp set global rss=enabled 2>&1 | Out-Null
+        & netsh int tcp set global rsc=enabled 2>&1 | Out-Null
+        & netsh int tcp set global ecn=disabled 2>&1 | Out-Null
+    } -Undo {
+        & netsh int tcp set global autotuninglevel=normal 2>&1 | Out-Null
+        & netsh int tcp set global ecn=default 2>&1 | Out-Null
+    }
+
+    New-Tweak -Id 'renew-ip' -Name 'Renew the IP address' -Cat 'Network' -Risk 'Medium' -OneShot -Desc 'Releases and asks the router for a new address. Fixes some no-internet cases after a sleep.' -Note 'Your connection drops for a few seconds.' -Apply {
+        & ipconfig /release 2>&1 | Out-Null
+        Start-Sleep -Seconds 2
+        & ipconfig /renew 2>&1 | Out-Null
+        Write-Log 'IP address renewed.'
+    }
+
+    New-Tweak -Id 'reset-network' -Name 'Reset the whole network stack' -Cat 'Network' -Risk 'High' -Exp -OneShot -Desc 'Rewrites the Winsock and TCP/IP settings. Use this when nothing else fixes the network.' -Note 'Experimental and heavy: every adapter restarts and you must reboot. VPN and custom adapter settings can be lost.' -Apply {
+        & netsh winsock reset 2>&1 | ForEach-Object { Write-Log "  $_" }
+        & netsh int ip reset 2>&1 | ForEach-Object { Write-Log "  $_" }
+        Write-Log 'Network stack reset. Restart the PC to finish.'
+    }
+
+    # ---------------- more Ping options ----------------
+    New-Tweak -Id 'power-throttling-off' -Name 'Turn off CPU power throttling' -Cat 'Ping' -Risk 'Medium' -Exp -Desc 'Stops Windows from slowing background processes to save power. Helps keep a game at full speed.' -Note 'Experimental: uses more power and makes the fans louder on a laptop.' -Detect {
+        (Get-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\Power\PowerThrottling' 'PowerThrottlingOff') -eq 1
+    } -Apply {
+        Set-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\Power\PowerThrottling' 'PowerThrottlingOff' 1
+    } -Undo {
+        Remove-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\Power\PowerThrottling' 'PowerThrottlingOff'
+    }
+
+    # ---------------- more Maintenance actions ----------------
+    New-Tweak -Id 'empty-bin' -Name 'Empty the recycle bin' -Cat 'Maintenance' -OneShot -Risk 'Low' -Desc 'Deletes everything you put in the recycle bin. It cannot be undone.' -Apply {
+        Clear-RecycleBin -Force -ErrorAction SilentlyContinue
+        Write-Log 'Recycle bin emptied.'
+    }
+
+    New-Tweak -Id 'trim-ssd' -Name 'Trim the SSD' -Cat 'Maintenance' -OneShot -Risk 'Low' -Desc 'Tells the SSD which blocks are free, which keeps write speed steady over time.' -Apply {
+        Optimize-Volume -DriveLetter ($env:SystemDrive.TrimEnd(':')) -ReTrim -ErrorAction Stop
+        Write-Log 'SSD trim finished.'
+    }
+
+    New-Tweak -Id 'clear-update-cache' -Name 'Delete the Windows Update download cache' -Cat 'Maintenance' -OneShot -Risk 'Medium' -Exp -Desc 'Stops the update services and removes downloaded update files. Frees space when an update is stuck.' -Note 'Experimental: the next update downloads again. Needs a restart of the update service.' -Apply {
+        foreach ($s in 'wuauserv', 'bits') { Stop-Service $s -Force -ErrorAction SilentlyContinue }
+        $p = Join-Path $env:SystemRoot 'SoftwareDistribution\Download'
+        if (Test-Path -LiteralPath $p) {
+            Get-ChildItem -LiteralPath $p -Force -ErrorAction SilentlyContinue | ForEach-Object {
+                try { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction Stop } catch { }
+            }
+        }
+        foreach ($s in 'wuauserv', 'bits') { Start-Service $s -ErrorAction SilentlyContinue }
+        Write-Log 'Update download cache cleared.'
+    }
+
+    New-Tweak -Id 'dism-cleanup' -Name 'Clean the Windows component store' -Cat 'Maintenance' -OneShot -Risk 'Medium' -Exp -Desc 'Runs DISM component cleanup. Frees several GB after many updates.' -Note 'Experimental: it can take 10 to 20 minutes and you cannot cancel it easily.' -Apply {
+        & dism.exe /Online /Cleanup-Image /StartComponentCleanup 2>&1 | ForEach-Object { Write-Log "  $_" }
+    }
+
+    # ---------------- options seen in Hone and other optimizers ----------------
+    New-Tweak -Id 'mouse-accel-off' -Name 'Turn off mouse acceleration' -Cat 'System' -Risk 'Low' -Desc 'Aim moves with the mouse, not with the speed of the mouse. Most people want this for games.' -Detect {
+        "$(Get-RegValue 'HKCU:\Control Panel\Mouse' 'MouseSpeed')" -eq '0'
+    } -Apply {
+        Set-RegValue 'HKCU:\Control Panel\Mouse' 'MouseSpeed' '0' -Kind String
+        Set-RegValue 'HKCU:\Control Panel\Mouse' 'MouseThreshold1' '0' -Kind String
+        Set-RegValue 'HKCU:\Control Panel\Mouse' 'MouseThreshold2' '0' -Kind String
+    } -Undo {
+        Set-RegValue 'HKCU:\Control Panel\Mouse' 'MouseSpeed' '1' -Kind String
+        Set-RegValue 'HKCU:\Control Panel\Mouse' 'MouseThreshold1' '6' -Kind String
+        Set-RegValue 'HKCU:\Control Panel\Mouse' 'MouseThreshold2' '10' -Kind String
+    }
+
+    New-Tweak -Id 'hags' -Name 'Hardware-accelerated GPU scheduling' -Cat 'System' -Risk 'Medium' -Exp -Desc 'The graphics card manages its own memory queue. Helps some games and hurts others.' -Note 'Experimental: needs a restart. Old cards ignore it.' -Detect {
+        (Get-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers' 'HwSchMode') -eq 2
+    } -Apply {
+        Set-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers' 'HwSchMode' 2
+    } -Undo {
+        Set-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers' 'HwSchMode' 1
+    }
+
+    New-Tweak -Id 'sticky-keys-off' -Name 'Turn off Sticky Keys shortcut' -Cat 'System' -Risk 'Low' -Desc 'Stops the five-Shift prompt and the beep that can appear in the middle of a game.' -Detect {
+        "$(Get-RegValue 'HKCU:\Control Panel\Accessibility\StickyKeys' 'Flags')" -eq '506'
+    } -Apply {
+        Set-RegValue 'HKCU:\Control Panel\Accessibility\StickyKeys' 'Flags' '506' -Kind String
+    } -Undo {
+        Set-RegValue 'HKCU:\Control Panel\Accessibility\StickyKeys' 'Flags' '510' -Kind String
+    }
+
+    New-Tweak -Id 'win32-priority' -Name 'Favour the app in front' -Cat 'System' -Risk 'Medium' -Exp -Desc 'Windows gives the foreground program longer CPU turns. Many gaming guides use this value.' -Note 'Experimental: background jobs get less CPU while you work.' -Detect {
+        (Get-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\PriorityControl' 'Win32PrioritySeparation') -eq 38
+    } -Apply {
+        Set-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\PriorityControl' 'Win32PrioritySeparation' 38
+    } -Undo {
+        Set-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\PriorityControl' 'Win32PrioritySeparation' 2
+    }
+
+    New-Tweak -Id 'prefetch-off' -Name 'Turn off prefetch' -Cat 'System' -Risk 'Medium' -Exp -Desc 'Windows stops pre-reading program files into RAM. Little value on an SSD.' -Note 'Experimental: app launch on a slow hard disk gets slower.' -Detect {
+        (Get-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters' 'EnablePrefetcher') -eq 0
+    } -Apply {
+        Set-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters' 'EnablePrefetcher' 0
+    } -Undo {
+        Set-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters' 'EnablePrefetcher' 3
+    }
+
+    New-Tweak -Id 'large-cache' -Name 'Use a large file cache' -Cat 'System' -Risk 'Medium' -Exp -Desc 'Windows keeps more file data in RAM for programs that read the same files often.' -Note 'Experimental: needs a restart and uses more RAM.' -Detect {
+        (Get-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management' 'LargeSystemCache') -eq 1
+    } -Apply {
+        Set-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management' 'LargeSystemCache' 1
+    } -Undo {
+        Set-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management' 'LargeSystemCache' 0
+    }
+
+    New-Tweak -Id 'fse-global' -Name 'Turn off fullscreen optimizations for every game' -Cat 'System' -Risk 'Medium' -Desc 'The global version of the per-game setting. One switch for all games.' -Detect {
+        (Get-RegValue 'HKCU:\System\GameConfigStore' 'GameDVR_FSEBehaviorMode') -eq 2
+    } -Apply {
+        Set-RegValue 'HKCU:\System\GameConfigStore' 'GameDVR_FSEBehaviorMode' 2
+        Set-RegValue 'HKCU:\System\GameConfigStore' 'GameDVR_HonorUserFSEBehaviorMode' 1
+        Set-RegValue 'HKCU:\System\GameConfigStore' 'GameDVR_DXGIHonorFSEWindowsCompatible' 1
+    } -Undo {
+        Set-RegValue 'HKCU:\System\GameConfigStore' 'GameDVR_FSEBehaviorMode' 0
+        Set-RegValue 'HKCU:\System\GameConfigStore' 'GameDVR_HonorUserFSEBehaviorMode' 0
+        Set-RegValue 'HKCU:\System\GameConfigStore' 'GameDVR_DXGIHonorFSEWindowsCompatible' 0
+    }
+
+    New-Tweak -Id 'xbox-services-off' -Name 'Disable the Xbox background services' -Cat 'System' -Risk 'Medium' -Exp -Desc 'Stops the Xbox authentication, save and network services. Less RAM and fewer wake-ups.' -Note 'Experimental: breaks Game Pass games, Xbox controller pairing and some social features.' -Detect {
+        (Get-Service XblAuthManager -ErrorAction SilentlyContinue).StartType -eq 'Disabled'
+    } -Apply {
+        foreach ($s in 'XblAuthManager', 'XblGameSave', 'XboxNetApiSvc', 'XboxGipSvc') { Set-Svc -Name $s -StartupType Disabled -Stop }
+    } -Undo {
+        foreach ($s in 'XblAuthManager', 'XblGameSave', 'XboxNetApiSvc', 'XboxGipSvc') { Set-Svc -Name $s -StartupType Manual }
+    }
+
+    New-Tweak -Id 'defender-samples' -Name 'Stop sending file samples to Microsoft' -Cat 'Privacy' -Risk 'Low' -Desc 'Windows Defender still scans, but it stops uploading files it is unsure about.' -Detect {
+        (Get-RegValue 'HKLM:\SOFTWARE\Microsoft\Windows Defender\Spynet' 'SubmitSamplesConsent') -eq 2
+    } -Apply {
+        Set-RegValue 'HKLM:\SOFTWARE\Microsoft\Windows Defender\Spynet' 'SubmitSamplesConsent' 2
+    } -Undo {
+        Set-RegValue 'HKLM:\SOFTWARE\Microsoft\Windows Defender\Spynet' 'SubmitSamplesConsent' 1
+    }
+
+    New-Tweak -Id 'telemetry-tasks' -Name 'Disable the telemetry scheduled tasks' -Cat 'Privacy' -Risk 'Medium' -Desc 'Stops the background jobs under Application Experience that report usage to Microsoft.' -Detect {
+        $tasks = @(Get-ScheduledTask -TaskPath '\Microsoft\Windows\Application Experience\*' -ErrorAction SilentlyContinue)
+        ($tasks.Count -gt 0) -and (@($tasks | Where-Object { $_.State -ne 'Disabled' }).Count -eq 0)
+    } -Apply {
+        foreach ($task in @(Get-ScheduledTask -TaskPath '\Microsoft\Windows\Application Experience\*' -ErrorAction SilentlyContinue)) {
+            Disable-ScheduledTask -TaskName $task.TaskName -TaskPath $task.TaskPath -ErrorAction SilentlyContinue | Out-Null
+        }
+    } -Undo {
+        foreach ($task in @(Get-ScheduledTask -TaskPath '\Microsoft\Windows\Application Experience\*' -ErrorAction SilentlyContinue)) {
+            Enable-ScheduledTask -TaskName $task.TaskName -TaskPath $task.TaskPath -ErrorAction SilentlyContinue | Out-Null
+        }
+    }
+
+        New-Tweak -Id 'min-processor-state' -Name 'Keep the CPU at full clock' -Cat 'Ping' -Risk 'Medium' -Exp -Desc 'Minimum processor state goes to 100 percent, so the CPU does not down-clock just before a game needs it.' -Note 'Experimental: runs hotter and drains the battery faster.' -Detect {
+        $scheme = [regex]::Match((powercfg /getactivescheme), '[0-9a-fA-F-]{36}').Value
+        if (-not $scheme) { return $false }
+        $q = (powercfg /query $scheme 54533251-82be-4824-96c1-47b60b740d00 893dee8e-2bef-41e0-89c6-b55d0929964c) -join "`n"
+        $q -match '0x00000064'
+    } -Apply {
+        $scheme = [regex]::Match((powercfg /getactivescheme), '[0-9a-fA-F-]{36}').Value
+        if (-not $scheme) { throw 'Could not read the active power plan.' }
+        & powercfg /setacvalueindex $scheme 54533251-82be-4824-96c1-47b60b740d00 893dee8e-2bef-41e0-89c6-b55d0929964c 100 2>&1 | Out-Null
+        & powercfg /setdcvalueindex $scheme 54533251-82be-4824-96c1-47b60b740d00 893dee8e-2bef-41e0-89c6-b55d0929964c 100 2>&1 | Out-Null
+        & powercfg /setactive $scheme 2>&1 | Out-Null
+        if ((powercfg /query $scheme 54533251-82be-4824-96c1-47b60b740d00 893dee8e-2bef-41e0-89c6-b55d0929964c) -notmatch '0x00000064') { throw 'The power plan refused the change.' }
+    } -Undo {
+        $scheme = [regex]::Match((powercfg /getactivescheme), '[0-9a-fA-F-]{36}').Value
+        if (-not $scheme) { return }
+        & powercfg /setacvalueindex $scheme 54533251-82be-4824-96c1-47b60b740d00 893dee8e-2bef-41e0-89c6-b55d0929964c 5 2>&1 | Out-Null
+        & powercfg /setdcvalueindex $scheme 54533251-82be-4824-96c1-47b60b740d00 893dee8e-2bef-41e0-89c6-b55d0929964c 5 2>&1 | Out-Null
+        & powercfg /setactive $scheme 2>&1 | Out-Null
+    }
+
+    # ---------------- Visual ----------------
+    New-Tweak -Id 'instant-previews' -Name 'Instant taskbar previews' -Cat 'Visual' -Risk 'Low' -Desc 'The hover preview over a taskbar button appears at once, not after half a second.' -Detect {
+        (Get-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'ExtendedUIHoverTime') -eq 1
+    } -Apply {
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'ExtendedUIHoverTime' 1
+    } -Undo {
+        Remove-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'ExtendedUIHoverTime'
+    }
+
+    New-Tweak -Id 'taskbar-anim-off' -Name 'No taskbar button animation' -Cat 'Visual' -Risk 'Low' -Desc 'Taskbar buttons stop sliding and fading when they open or close.' -Detect {
+        (Get-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'TaskbarAnimations') -eq 0
+    } -Apply {
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'TaskbarAnimations' 0
+    } -Undo {
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'TaskbarAnimations' 1
+    }
+
+    New-Tweak -Id 'no-aero-shake' -Name 'Stop Aero Shake' -Cat 'Visual' -Risk 'Low' -Desc 'Shaking a window no longer minimises every other window.' -Detect {
+        (Get-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'DisallowShaking') -eq 1
+    } -Apply {
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'DisallowShaking' 1
+    } -Undo {
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'DisallowShaking' 0
+    }
+
+    New-Tweak -Id 'no-recent-files' -Name 'Hide recent and frequent files' -Cat 'Visual' -Risk 'Low' -Desc 'File Explorer stops listing the files you used last at the top of Quick access.' -Detect {
+        (Get-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer' 'ShowRecent') -eq 0
+    } -Apply {
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer' 'ShowRecent' 0
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer' 'ShowFrequent' 0
+    } -Undo {
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer' 'ShowRecent' 1
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer' 'ShowFrequent' 1
+    }
+
+    New-Tweak -Id 'this-pc' -Name 'Explorer opens to This PC' -Cat 'Visual' -Risk 'Low' -Desc 'File Explorer starts at This PC instead of the Quick access list.' -Detect {
+        (Get-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'LaunchTo') -eq 1
+    } -Apply {
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'LaunchTo' 1
+    } -Undo {
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'LaunchTo' 2
+    }
+
+    New-Tweak -Id 'file-extensions' -Name 'Show file extensions' -Cat 'Visual' -Risk 'Low' -Desc 'Every file shows its real ending such as .jpg or .exe. Fewer surprises with attachments.' -Detect {
+        (Get-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'HideFileExt') -eq 0
+    } -Apply {
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'HideFileExt' 0
+    } -Undo {
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'HideFileExt' 1
+    }
+
+    New-Tweak -Id 'classic-alt-tab' -Name 'Classic instant Alt+Tab' -Cat 'Visual' -Risk 'Low' -Exp -Desc 'The old flat Alt+Tab list that appears at once, without thumbnails.' -Note 'Experimental: you lose the window previews in Alt+Tab.' -Detect {
+        (Get-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer' 'AltTabSettings') -eq 1
+    } -Apply {
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer' 'AltTabSettings' 1
+    } -Undo {
+        Remove-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer' 'AltTabSettings'
+    }
+
+    New-Tweak -Id 'no-lock-screen' -Name 'Skip the lock screen' -Cat 'Visual' -Risk 'Medium' -Exp -Desc 'The PC goes from sleep or sign-in straight to the password box.' -Note 'Experimental: you no longer see the clock and lock screen pictures.' -Detect {
+        (Get-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Personalization' 'NoLockScreen') -eq 1
+    } -Apply {
+        Set-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Personalization' 'NoLockScreen' 1
+    } -Undo {
+        Remove-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Personalization' 'NoLockScreen'
+    }
+
+    # ---------------- Registry ----------------
+    New-Tweak -Id 'fast-shutdown' -Name 'Shorter shutdown wait' -Cat 'Registry' -Risk 'Medium' -Exp -Desc 'Windows waits 2 seconds for a service to stop instead of 5 during shutdown.' -Note 'Experimental: a slow service can be cut off, so save your work first.' -Detect {
+        "$(Get-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control' 'WaitToKillServiceTimeout')" -eq '2000'
+    } -Apply {
+        Set-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control' 'WaitToKillServiceTimeout' '2000' -Kind String
+    } -Undo {
+        Set-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control' 'WaitToKillServiceTimeout' '5000' -Kind String
+    }
+
+    New-Tweak -Id 'ntfs-last-access' -Name 'Stop NTFS last-access updates' -Cat 'Registry' -Risk 'Medium' -Desc 'Windows stops writing a time stamp every time a file is read. Fewer small disk writes.' -Detect {
+        (Get-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' 'NtfsDisableLastAccessUpdate') -eq 1
+    } -Apply {
+        Set-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' 'NtfsDisableLastAccessUpdate' 1
+    } -Undo {
+        Set-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' 'NtfsDisableLastAccessUpdate' 0
+    }
+
+    New-Tweak -Id 'ntfs-8dot3' -Name 'Disable old 8.3 file names' -Cat 'Registry' -Risk 'Medium' -Exp -Desc 'NTFS stops making a short old-style name for every new file. Less work on big folders.' -Note 'Experimental: a very old program can fail to find its files.' -Detect {
+        (Get-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' 'NtfsDisable8dot3NameCreation') -eq 1
+    } -Apply {
+        Set-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' 'NtfsDisable8dot3NameCreation' 1
+    } -Undo {
+        Set-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' 'NtfsDisable8dot3NameCreation' 0
+    }
+
+    New-Tweak -Id 'long-paths' -Name 'Allow long file paths' -Cat 'Registry' -Risk 'Low' -Desc 'Programs can use paths longer than 260 characters. Some installers and games need it.' -Detect {
+        (Get-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' 'LongPathsEnabled') -eq 1
+    } -Apply {
+        Set-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' 'LongPathsEnabled' 1
+    } -Undo {
+        Set-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' 'LongPathsEnabled' 0
+    }
+
+    New-Tweak -Id 'icon-cache' -Name 'Bigger icon cache' -Cat 'Registry' -Risk 'Low' -Desc 'Explorer keeps more icons in its cache, so folders with many files draw faster.' -Detect {
+        "$(Get-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer' 'Max Cached Icons')" -eq '8192'
+    } -Apply {
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer' 'Max Cached Icons' '8192' -Kind String
+    } -Undo {
+        Remove-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer' 'Max Cached Icons'
+    }
+
+    New-Tweak -Id 'no-low-disk-check' -Name 'Stop low disk space checks' -Cat 'Registry' -Risk 'Low' -Desc 'Windows stops checking free space on every drive during normal use.' -Detect {
+        (Get-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer' 'NoLowDiskSpaceChecks') -eq 1
+    } -Apply {
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer' 'NoLowDiskSpaceChecks' 1
+    } -Undo {
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer' 'NoLowDiskSpaceChecks' 0
+    }
+
+    New-Tweak -Id 'no-recent-docs' -Name 'Stop tracking recent documents' -Cat 'Registry' -Risk 'Low' -Desc 'Start and Explorer stop keeping a list of the documents you open.' -Detect {
+        (Get-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'Start_TrackDocs') -eq 0
+    } -Apply {
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'Start_TrackDocs' 0
+    } -Undo {
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'Start_TrackDocs' 1
+    }
+
+    New-Tweak -Id 'no-prog-tracking' -Name 'Stop tracking program launches' -Cat 'Registry' -Risk 'Low' -Desc 'Windows stops recording which programs you start, which makes Start a little quicker.' -Detect {
+        (Get-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'Start_TrackProgs') -eq 0
+    } -Apply {
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'Start_TrackProgs' 0
+    } -Undo {
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'Start_TrackProgs' 1
+    }
+
+    # ---------------- extra System options ----------------
+    New-Tweak -Id 'mmcss-games' -Name 'Game task priority in the media scheduler' -Cat 'System' -Risk 'Low' -Desc 'Tells the Windows media scheduler to treat games as a high priority task.' -Detect {
+        $p = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games'
+        ((Get-RegValue $p 'GPU Priority') -eq 8) -and ("$(Get-RegValue $p 'Scheduling Category')" -eq 'High')
+    } -Apply {
+        $p = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games'
+        Set-RegValue $p 'GPU Priority' 8
+        Set-RegValue $p 'Priority' 6
+        Set-RegValue $p 'Scheduling Category' 'High' -Kind String
+        Set-RegValue $p 'SFIO Priority' 'High' -Kind String
+        Set-RegValue $p 'Clock Rate' 10000
+        Set-RegValue $p 'Affinity' 0
+        Set-RegValue $p 'Background Only' 'False' -Kind String
+    } -Undo {
+        $p = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games'
+        Set-RegValue $p 'Priority' 2
+        Set-RegValue $p 'Scheduling Category' 'Medium' -Kind String
+        Set-RegValue $p 'SFIO Priority' 'Normal' -Kind String
+    }
+
+    New-Tweak -Id 'fast-startup-off' -Name 'Turn off Fast Startup' -Cat 'System' -Risk 'Low' -Desc 'Shutdown becomes a real shutdown, so drivers and updates start clean every time.' -Note 'Startup can take a few seconds longer.' -Detect {
+        (Get-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power' 'HiberbootEnabled') -eq 0
+    } -Apply {
+        Set-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power' 'HiberbootEnabled' 0
+    } -Undo {
+        Set-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power' 'HiberbootEnabled' 1
+    }
+
+    New-Tweak -Id 'paging-executive' -Name 'Keep the kernel in RAM' -Cat 'System' -Risk 'Medium' -Exp -Desc 'Windows stops paging its own kernel code to disk. Meant for PCs with 16 GB or more.' -Note 'Experimental: on a small-RAM PC it can cause stutter instead.' -Detect {
+        (Get-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management' 'DisablePagingExecutive') -eq 1
+    } -Apply {
+        Set-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management' 'DisablePagingExecutive' 1
+    } -Undo {
+        Set-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management' 'DisablePagingExecutive' 0
+    }
+
+    New-Tweak -Id 'app-timeouts' -Name 'Close slow apps instead of waiting' -Cat 'System' -Risk 'Low' -Desc 'Windows ends a hung program faster and stops waiting so long when you shut down.' -Detect {
+        "$(Get-RegValue 'HKCU:\Control Panel\Desktop' 'WaitToKillAppTimeout')" -eq '2000'
+    } -Apply {
+        Set-RegValue 'HKCU:\Control Panel\Desktop' 'WaitToKillAppTimeout' '2000' -Kind String
+        Set-RegValue 'HKCU:\Control Panel\Desktop' 'HungAppTimeout' '1000' -Kind String
+        Set-RegValue 'HKCU:\Control Panel\Desktop' 'LowLevelHooksTimeout' '1000' -Kind String
+        Set-RegValue 'HKCU:\Control Panel\Desktop' 'AutoEndTasks' '1' -Kind String
+    } -Undo {
+        Set-RegValue 'HKCU:\Control Panel\Desktop' 'WaitToKillAppTimeout' '5000' -Kind String
+        Set-RegValue 'HKCU:\Control Panel\Desktop' 'HungAppTimeout' '5000' -Kind String
+        Set-RegValue 'HKCU:\Control Panel\Desktop' 'LowLevelHooksTimeout' '5000' -Kind String
+        Set-RegValue 'HKCU:\Control Panel\Desktop' 'AutoEndTasks' '0' -Kind String
+    }
+
+    New-Tweak -Id 'foreground-lock' -Name 'Let a clicked window come forward at once' -Cat 'System' -Risk 'Medium' -Desc 'Stops the short delay Windows adds before it gives focus to a background window.' -Detect {
+        (Get-RegValue 'HKCU:\Control Panel\Desktop' 'ForegroundLockTimeout') -eq 0
+    } -Apply {
+        Set-RegValue 'HKCU:\Control Panel\Desktop' 'ForegroundLockTimeout' 0
+    } -Undo {
+        Set-RegValue 'HKCU:\Control Panel\Desktop' 'ForegroundLockTimeout' 200000
+    }
+
+    New-Tweak -Id 'memory-compression-off' -Name 'Turn off memory compression' -Cat 'System' -Risk 'Medium' -Exp -Desc 'Windows stops squeezing idle pages. Frees CPU time on machines with enough RAM.' -Note 'Experimental: on a PC with 8 GB or less it can make things slower.' -Detect {
+        (Get-MMAgent -ErrorAction SilentlyContinue).MemoryCompression -eq $false
+    } -Apply {
+        Disable-MMAgent -MemoryCompression -ErrorAction Stop
+    } -Undo {
+        Enable-MMAgent -MemoryCompression -ErrorAction Stop
+    }
+
+    New-Tweak -Id 'tdr-delay' -Name 'Give the graphics driver longer before a reset' -Cat 'System' -Risk 'Medium' -Exp -Desc 'Raises the timeout before Windows restarts a stuck display driver from 2 to 10 seconds.' -Note 'Experimental: a real hang now shows a freeze before the reset instead of a quick recovery.' -Detect {
+        (Get-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers' 'TdrDelay') -eq 10
+    } -Apply {
+        Set-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers' 'TdrDelay' 10
+    } -Undo {
+        Remove-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers' 'TdrDelay'
+    }
+
+    New-Tweak -Id 'recall-off' -Name 'Turn off Recall snapshots' -Cat 'Privacy' -Risk 'Low' -Desc 'Windows stops saving pictures of your screen for the Recall feature.' -Detect {
+        (Get-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsAI' 'DisableAIDataAnalysis') -eq 1
+    } -Apply {
+        Set-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsAI' 'DisableAIDataAnalysis' 1
+    } -Undo {
+        Remove-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsAI' 'DisableAIDataAnalysis'
+    }
+
+    New-Tweak -Id 'update-no-reboot' -Name 'Stop Windows Update restarting you' -Cat 'Registry' -Risk 'Medium' -Desc 'Updates still install, but Windows no longer restarts while you are signed in.' -Note 'Install the update yourself at a time that suits you.' -Detect {
+        (Get-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU' 'NoAutoRebootWithLoggedOnUsers') -eq 1
+    } -Apply {
+        Set-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU' 'NoAutoRebootWithLoggedOnUsers' 1
+    } -Undo {
+        Remove-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU' 'NoAutoRebootWithLoggedOnUsers'
+    }
+
+    New-Tweak -Id 'update-no-drivers' -Name 'Keep driver updates out of Windows Update' -Cat 'Registry' -Risk 'Medium' -Desc 'Feature and security updates still arrive. Automatic driver installs stop.' -Note 'Update drivers from the maker of the PC or card instead.' -Detect {
+        (Get-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate' 'ExcludeWUDriversInQualityUpdate') -eq 1
+    } -Apply {
+        Set-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate' 'ExcludeWUDriversInQualityUpdate' 1
+    } -Undo {
+        Remove-RegValue 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate' 'ExcludeWUDriversInQualityUpdate'
+    }
+
+    New-Tweak -Id 'ntfs-memory' -Name 'Give NTFS more RAM for file work' -Cat 'Registry' -Risk 'Low' -Desc 'Windows keeps more file system data in memory, which helps big folders and game installs.' -Detect {
+        (Get-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' 'NtfsMemoryUsage') -eq 2
+    } -Apply {
+        Set-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' 'NtfsMemoryUsage' 2
+    } -Undo {
+        Set-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' 'NtfsMemoryUsage' 1
+    }
+
+    New-Tweak -Id 'bloat-services' -Name 'Stop unused background services' -Cat 'System' -Risk 'Medium' -Desc 'Turns off Maps, Fax, Retail Demo and Remote Registry. A normal home PC does not need them.' -Detect {
+        (Get-Service MapsBroker -ErrorAction SilentlyContinue).StartType -eq 'Disabled'
+    } -Apply {
+        foreach ($s in 'MapsBroker', 'Fax', 'RetailDemo', 'RemoteRegistry') { Set-Svc -Name $s -StartupType Disabled -Stop }
+    } -Undo {
+        foreach ($s in 'MapsBroker', 'Fax', 'RetailDemo', 'RemoteRegistry') { Set-Svc -Name $s -StartupType Manual }
+    }
+
+    New-Tweak -Id 'more-private-tasks' -Name 'Disable more reporting tasks' -Cat 'Privacy' -Risk 'Medium' -Desc 'Turns off the customer experience, disk diagnostic and error queue tasks.' -Detect {
+        $t = @(Get-ScheduledTask -TaskPath '\Microsoft\Windows\Customer Experience Improvement Program\*' -ErrorAction SilentlyContinue)
+        ($t.Count -gt 0) -and (@($t | Where-Object { $_.State -ne 'Disabled' }).Count -eq 0)
+    } -Apply {
+        foreach ($path in '\Microsoft\Windows\Customer Experience Improvement Program\*', '\Microsoft\Windows\DiskDiagnostic\*', '\Microsoft\Windows\Windows Error Reporting\QueueReporting') {
+            foreach ($task in @(Get-ScheduledTask -TaskPath $path -ErrorAction SilentlyContinue)) {
+                Disable-ScheduledTask -TaskName $task.TaskName -TaskPath $task.TaskPath -ErrorAction SilentlyContinue | Out-Null
+            }
+        }
+    } -Undo {
+        foreach ($path in '\Microsoft\Windows\Customer Experience Improvement Program\*', '\Microsoft\Windows\DiskDiagnostic\*', '\Microsoft\Windows\Windows Error Reporting\QueueReporting') {
+            foreach ($task in @(Get-ScheduledTask -TaskPath $path -ErrorAction SilentlyContinue)) {
+                Enable-ScheduledTask -TaskName $task.TaskName -TaskPath $task.TaskPath -ErrorAction SilentlyContinue | Out-Null
+            }
+        }
+    }
+
+    # ---------------- more Visual options ----------------
+    New-Tweak -Id 'aero-peek-off' -Name 'Turn off Aero Peek' -Cat 'Visual' -Risk 'Low' -Desc 'Hovering over the far right of the taskbar no longer turns every window into glass.' -Detect {
+        (Get-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\DWM' 'EnableAeroPeek') -eq 0
+    } -Apply {
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\DWM' 'EnableAeroPeek' 0
+    } -Undo {
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\DWM' 'EnableAeroPeek' 1
+    }
+
+    New-Tweak -Id 'listview-flat' -Name 'Flat file lists' -Cat 'Visual' -Risk 'Low' -Desc 'File lists stop drawing drop shadows and alpha fades. Big folders scroll quicker.' -Detect {
+        (Get-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'ListviewAlphaSelect') -eq 0
+    } -Apply {
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'ListviewAlphaSelect' 0
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'ListviewShadow' 0
+    } -Undo {
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'ListviewAlphaSelect' 1
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'ListviewShadow' 1
+    }
+
+    New-Tweak -Id 'taskview-off' -Name 'Remove the Task View button' -Cat 'Visual' -Risk 'Low' -Desc 'The taskbar loses the Task View button and its extra icon to draw.' -Detect {
+        (Get-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'ShowTaskViewButton') -eq 0
+    } -Apply {
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'ShowTaskViewButton' 0
+    } -Undo {
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'ShowTaskViewButton' 1
+    }
+
+    New-Tweak -Id 'chat-off' -Name 'Remove the Chat button' -Cat 'Visual' -Risk 'Low' -Desc 'Takes the Chat icon off the taskbar.' -Detect {
+        (Get-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'TaskbarMn') -eq 0
+    } -Apply {
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'TaskbarMn' 0
+    } -Undo {
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'TaskbarMn' 1
+    }
+
+    New-Tweak -Id 'icons-only' -Name 'Show icons instead of thumbnails' -Cat 'Visual' -Risk 'Medium' -Exp -Desc 'Folders stop building picture previews. Much faster on a slow disk, but you lose previews.' -Note 'Experimental: photo folders lose their previews.' -Detect {
+        (Get-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'IconsOnly') -eq 1
+    } -Apply {
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'IconsOnly' 1
+    } -Undo {
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'IconsOnly' 0
+    }
+
+    New-Tweak -Id 'keyboard-fast' -Name 'Instant keyboard repeat' -Cat 'Visual' -Risk 'Low' -Desc 'Keys start repeating with no delay at the fastest rate.' -Detect {
+        "$(Get-RegValue 'HKCU:\Control Panel\Keyboard' 'KeyboardDelay')" -eq '0'
+    } -Apply {
+        Set-RegValue 'HKCU:\Control Panel\Keyboard' 'KeyboardDelay' '0' -Kind String
+        Set-RegValue 'HKCU:\Control Panel\Keyboard' 'KeyboardSpeed' '31' -Kind String
+    } -Undo {
+        Set-RegValue 'HKCU:\Control Panel\Keyboard' 'KeyboardDelay' '1' -Kind String
+        Set-RegValue 'HKCU:\Control Panel\Keyboard' 'KeyboardSpeed' '31' -Kind String
+    }
+
+    New-Tweak -Id 'drag-full-off' -Name 'Show only the window outline while dragging' -Cat 'Visual' -Risk 'Low' -Exp -Desc 'Windows stops redrawing the whole window content as you drag it. Feels faster on weak graphics.' -Note 'Experimental: many people dislike the outline.' -Detect {
+        "$(Get-RegValue 'HKCU:\Control Panel\Desktop' 'DragFullWindows')" -eq '0'
+    } -Apply {
+        Set-RegValue 'HKCU:\Control Panel\Desktop' 'DragFullWindows' '0' -Kind String
+    } -Undo {
+        Set-RegValue 'HKCU:\Control Panel\Desktop' 'DragFullWindows' '1' -Kind String
+    }
+
+    New-Tweak -Id 'separate-process' -Name 'Run each Explorer window in its own process' -Cat 'Visual' -Risk 'Medium' -Exp -Desc 'A hung folder no longer freezes the whole shell. Costs a little more RAM.' -Note 'Experimental: right-click menus can feel slower on a low-RAM PC.' -Detect {
+        (Get-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'SeparateProcess') -eq 1
+    } -Apply {
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'SeparateProcess' 1
+    } -Undo {
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'SeparateProcess' 0
+    }
+
+    # ---------------- more Network options ----------------
+    New-Tweak -Id 'doh-cloudflare' -Name 'Encrypt DNS with Cloudflare DoH' -Cat 'Network' -Risk 'Medium' -Desc 'DNS questions travel inside HTTPS when the resolver supports it. No extra program needed.' -Note 'Windows 11 and late Windows 10 builds only.' -Detect {
+        @(Get-DnsClientDohServerAddress -ErrorAction SilentlyContinue | Where-Object { $_.ServerAddress -eq '1.1.1.1' -and $_.AutoUpgrade }).Count -gt 0
+    } -Apply {
+        Add-DnsClientDohServerAddress -ServerAddress '1.1.1.1' -DohTemplate 'https://cloudflare-dns.com/dns-query' -AllowFallbackToUdp $false -AutoUpgrade $true -ErrorAction Stop | Out-Null
+        Add-DnsClientDohServerAddress -ServerAddress '1.0.0.1' -DohTemplate 'https://cloudflare-dns.com/dns-query' -AllowFallbackToUdp $false -AutoUpgrade $true -ErrorAction SilentlyContinue | Out-Null
+    } -Undo {
+        Set-DnsClientDohServerAddress -ServerAddress '1.1.1.1' -AllowFallbackToUdp $true -AutoUpgrade $false -ErrorAction SilentlyContinue
+        Set-DnsClientDohServerAddress -ServerAddress '1.0.0.1' -AllowFallbackToUdp $true -AutoUpgrade $false -ErrorAction SilentlyContinue
+    }
+
+    New-Tweak -Id 'tcp-extra' -Name 'Lower TCP retry wait' -Cat 'Network' -Risk 'Medium' -Exp -Desc 'A lost packet is resent after 2 seconds instead of 3 and timestamps are off.' -Note 'Experimental: a bad line can retry harder and feel heavier.' -Detect {
+        $g = (netsh int tcp show global) -join "`n"
+        $g -match 'Timestamps\s*:\s*disabled'
+    } -Apply {
+        & netsh int tcp set global timestamps=disabled 2>&1 | Out-Null
+        & netsh int tcp set global initialRto=2000 2>&1 | Out-Null
+    } -Undo {
+        & netsh int tcp set global timestamps=enabled 2>&1 | Out-Null
+        & netsh int tcp set global initialRto=3000 2>&1 | Out-Null
+    }
+
+    New-Tweak -Id 'nic-low-latency' -Name 'Network card low latency mode' -Cat 'Network' -Risk 'Medium' -Exp -Desc 'Turns off interrupt moderation, flow control, large send offload and green Ethernet where the card allows it.' -Note 'Experimental: the link drops for about a second while the card restarts. Wi-Fi may reconnect.' -Detect {
+        $props = @(Get-NetAdapterAdvancedProperty -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -match 'Interrupt Moderation|Energy-Efficient|Green Ethernet|Large Send Offload|Flow Control' -and (@($_.ValidDisplayValues) -contains 'Disabled') })
+        ($props.Count -gt 0) -and (@($props | Where-Object { $_.DisplayValue -eq 'Disabled' }).Count -eq $props.Count)
+    } -Apply {
+        $props = @(Get-NetAdapterAdvancedProperty -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -match 'Interrupt Moderation|Energy-Efficient|Green Ethernet|Large Send Offload|Flow Control' })
+        if ($props.Count -eq 0) { throw 'This network card does not offer these settings.' }
+        $n = 0
+        foreach ($p in $props) {
+            if (@($p.ValidDisplayValues) -contains 'Disabled') {
+                try { Set-NetAdapterAdvancedProperty -Name $p.Name -DisplayName $p.DisplayName -DisplayValue 'Disabled' -NoRestart -ErrorAction Stop | Out-Null; $n++ } catch { }
+            }
+        }
+        if ($n -eq 0) { throw 'No supported setting could be changed on this card.' }
+        Write-Log "Changed $n network card setting(s)."
+    } -Undo {
+        $props = @(Get-NetAdapterAdvancedProperty -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -match 'Interrupt Moderation|Energy-Efficient|Green Ethernet|Large Send Offload|Flow Control' })
+        foreach ($p in $props) {
+            if (@($p.ValidDisplayValues) -contains 'Enabled') {
+                try { Set-NetAdapterAdvancedProperty -Name $p.Name -DisplayName $p.DisplayName -DisplayValue 'Enabled' -NoRestart -ErrorAction Stop | Out-Null } catch { }
+            }
+        }
+    }
+
+    # ---------------- more Registry options ----------------
+    New-Tweak -Id 'mpo-off' -Name 'Turn off Multi-Plane Overlay' -Cat 'Registry' -Risk 'Medium' -Exp -Desc 'A known trick for flicker and stutter on some graphics cards.' -Note 'Experimental: needs a restart, and a few cards lose a little performance.' -Detect {
+        (Get-RegValue 'HKLM:\SOFTWARE\Microsoft\Windows\Dwm' 'OverlayTestMode') -eq 5
+    } -Apply {
+        Set-RegValue 'HKLM:\SOFTWARE\Microsoft\Windows\Dwm' 'OverlayTestMode' 5
+    } -Undo {
+        Remove-RegValue 'HKLM:\SOFTWARE\Microsoft\Windows\Dwm' 'OverlayTestMode'
+    }
+
+    New-Tweak -Id 'vrr-optimize' -Name 'Optimise windowed variable refresh' -Cat 'Registry' -Risk 'Low' -Desc 'Lets Windows keep a variable refresh screen smooth when a game runs in a window.' -Detect {
+        "$(Get-RegValue 'HKCU:\Software\Microsoft\DirectX\UserGpuPreferences' 'DirectXUserGlobalSettings')" -match 'VRROptimizeEnable=1'
+    } -Apply {
+        Set-RegValue 'HKCU:\Software\Microsoft\DirectX\UserGpuPreferences' 'DirectXUserGlobalSettings' 'VRROptimizeEnable=1;SwapEffectUpgradeEnable=1;' -Kind String
+    } -Undo {
+        Set-RegValue 'HKCU:\Software\Microsoft\DirectX\UserGpuPreferences' 'DirectXUserGlobalSettings' 'SwapEffectUpgradeEnable=1;' -Kind String
+    }
+
+    New-Tweak -Id 'timer-requests' -Name 'Honour per-program timer requests' -Cat 'Registry' -Risk 'Medium' -Exp -Desc 'Windows accepts a fine timer request from a program instead of forcing 15.6 ms.' -Note 'Experimental: needs Windows 10 2004 or newer and a restart.' -Detect {
+        (Get-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\kernel' 'GlobalTimerResolutionRequests') -eq 1
+    } -Apply {
+        Set-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\kernel' 'GlobalTimerResolutionRequests' 1
+    } -Undo {
+        Remove-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\kernel' 'GlobalTimerResolutionRequests'
+    }
+
+    # ---------------- more Maintenance actions ----------------
+    New-Tweak -Id 'standby-purge' -Name 'Free the standby memory list' -Cat 'Maintenance' -OneShot -Risk 'Low' -Desc 'Drops cached file data from RAM. It can stop a stutter on an 8 GB PC. Windows refills the cache when needed.' -Apply {
+        if (-not ('MemUtil' -as [type])) {
+            Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public class MemUtil {
+    [DllImport("ntdll.dll")]
+    private static extern int NtSetSystemInformation(int InfoClass, IntPtr Info, int Length);
+    public static bool Purge() {
+        IntPtr p = Marshal.AllocHGlobal(4);
+        Marshal.WriteInt32(p, 4);
+        int r = NtSetSystemInformation(80, p, 4);
+        Marshal.FreeHGlobal(p);
+        return r == 0;
+    }
+}
+'@
+        }
+        if ([MemUtil]::Purge()) { Write-Log 'Standby memory list purged.' } else { Write-Log 'The system refused the purge. Run the app as administrator.' 'warn' }
+    }
+
+    New-Tweak -Id 'shader-cache' -Name 'Clear the GPU shader caches' -Cat 'Maintenance' -OneShot -Risk 'Low' -Desc 'Deletes old compiled shaders. A game takes a minute longer to start once, then runs the same.' -Apply {
+        $paths = @(
+            (Join-Path $env:LOCALAPPDATA 'D3DSCache'),
+            (Join-Path $env:LOCALAPPDATA 'NVIDIA\DXCache'),
+            (Join-Path $env:LOCALAPPDATA 'NVIDIA\GLCache'),
+            (Join-Path $env:LOCALAPPDATA 'AMD\DxCache'),
+            (Join-Path $env:LOCALAPPDATA 'AMD\GLCache')
+        )
+        $n = 0
+        foreach ($p in $paths) {
+            if (Test-Path -LiteralPath $p) {
+                Get-ChildItem -LiteralPath $p -Force -ErrorAction SilentlyContinue | ForEach-Object {
+                    try { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction Stop; $n++ } catch { }
+                }
+            }
+        }
+        Write-Log "Cleared $n shader cache item(s)."
+    }
+
+    New-Tweak -Id 'logs-dumps' -Name 'Delete crash dumps and error reports' -Cat 'Maintenance' -OneShot -Risk 'Medium' -Desc 'Removes old memory dumps and Windows error report files. This can free gigabytes.' -Apply {
+        $paths = @("$env:SystemRoot\Minidump", "$env:SystemRoot\LiveKernelReports", "$env:ProgramData\Microsoft\Windows\WER\ReportArchive", "$env:ProgramData\Microsoft\Windows\WER\ReportQueue")
+        $n = 0
+        foreach ($p in $paths) {
+            if (Test-Path -LiteralPath $p) {
+                Get-ChildItem -LiteralPath $p -Force -ErrorAction SilentlyContinue | ForEach-Object {
+                    try { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction Stop; $n++ } catch { }
+                }
+            }
+        }
+        if (Test-Path -LiteralPath "$env:SystemRoot\MEMORY.DMP") { Remove-Item -LiteralPath "$env:SystemRoot\MEMORY.DMP" -Force -ErrorAction SilentlyContinue }
+        Write-Log "Removed $n dump or report item(s)."
+    }
+
+    New-Tweak -Id 'icon-cache-clear' -Name 'Rebuild the icon and thumbnail cache' -Cat 'Maintenance' -OneShot -Risk 'Low' -Desc 'Deletes the icon and preview cache files. Explorer builds fresh ones on the next start.' -Apply {
+        $p = Join-Path $env:LOCALAPPDATA 'Microsoft\Windows\Explorer'
+        Get-ChildItem -LiteralPath $p -Filter 'iconcache*' -Force -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+        Get-ChildItem -LiteralPath $p -Filter 'thumbcache*' -Force -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+        Write-Log 'Icon and thumbnail cache cleared. Restart Explorer to see it.'
+    }
+)
+
+$script:Active = @($script:Tweaks)
+$script:Games = @()
+$script:GameTweaks = @()
+$script:SteamRoot = $null
+$script:GameChecks = @{}
+$script:GameSelLabels = @{}
+$script:GameSliders = @{}
+$script:SliderGuard = $false
+$script:GameBlocklist = @(
+    'wallpaperengine', 'steamtools', 'bakkesmod', 'easyanticheat', 'ubisoftanticheat',
+    'cheatengine', 'battleye', 'steamworks', 'discord', 'medal', 'playit', '3dmark',
+    'epicgameslauncher', 'epicgames', 'ubisoftconnect', 'battlenet', 'riotclient',
+    'origin', 'eadesktop', 'steam', 'steamvr', 'protonvpn'
+)
+
+$script:GameOptions = @(
+    [pscustomobject]@{
+        Id = 'dpi'; Name = 'Ignore display scaling'; Level = 25; Risk = 'Medium'; Exp = $true
+        Desc = 'The game draws at its own size. Windows stops stretching it for your desktop scale.'
+        Detect = { param($g) "$(Get-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers' $g.Exe)" -match 'HIGHDPIAWARE' }
+        Apply = { param($g) Set-AppCompatFlag -Exe $g.Exe -Flag 'HIGHDPIAWARE' }
+        Undo = { param($g) Remove-AppCompatFlag -Exe $g.Exe -Flag 'HIGHDPIAWARE' }
+    }
+    [pscustomobject]@{
+        Id = 'fsopt'; Name = 'Fullscreen optimizations off'; Level = 40; Risk = 'Low'; Exp = $false
+        Desc = 'Stops Windows from stretching the game window. Many games feel sharper and alt-tab faster.'
+        Detect = { param($g) "$(Get-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers' $g.Exe)" -match 'DISABLEDXMAXIMIZEDWINDOWEDMODE' }
+        Apply = { param($g) Set-AppCompatFlag -Exe $g.Exe -Flag 'DISABLEDXMAXIMIZEDWINDOWEDMODE' }
+        Undo = { param($g) Remove-AppCompatFlag -Exe $g.Exe -Flag 'DISABLEDXMAXIMIZEDWINDOWEDMODE' }
+    }
+    [pscustomobject]@{
+        Id = 'gpu-pref'; Name = 'High performance GPU'; Level = 55; Risk = 'Low'; Exp = $false
+        Desc = 'On a laptop with two graphics chips, this game always uses the stronger one.'
+        Detect = { param($g) "$(Get-RegValue 'HKCU:\SOFTWARE\Microsoft\DirectX\UserGpuPreferences' $g.Exe)" -match 'GpuPreference=2' }
+        Apply = { param($g) Set-RegValue 'HKCU:\SOFTWARE\Microsoft\DirectX\UserGpuPreferences' $g.Exe 'GpuPreference=2;' -Kind String }
+        Undo = { param($g) Remove-RegValue 'HKCU:\SOFTWARE\Microsoft\DirectX\UserGpuPreferences' $g.Exe }
+    }
+    [pscustomobject]@{
+        Id = 'av-exclude'; Name = 'Antivirus exclusion'; Level = 65; Risk = 'Medium'; Exp = $false
+        Desc = 'Windows Defender stops scanning this game folder. Fewer stutters while the game loads files.'
+        Detect = { param($g) $script:MpExclusions -contains $g.Folder }
+        Apply = { param($g) Add-MpPreference -ExclusionPath $g.Folder -ErrorAction Stop }
+        Undo = { param($g) Remove-MpPreference -ExclusionPath $g.Folder -ErrorAction SilentlyContinue }
+    }
+    [pscustomobject]@{
+        Id = 'qos-dscp'; Name = 'QoS priority tag'; Level = 70; Risk = 'Medium'; Exp = $false
+        Desc = 'Windows tags this game traffic so the router can put it ahead of downloads.'
+        Detect = { param($g) @($script:QosPolicies | Where-Object { $_.Name -eq ('Jordans ' + $g.Id) -or $_.Name -eq ('Pulse ' + $g.Id) }).Count -gt 0 }
+        Apply = { param($g) New-NetQosPolicy -Name ('Jordans ' + $g.Id) -AppPathNameMatchCondition $g.Exe -DSCPAction 46 -ErrorAction Stop | Out-Null }
+        Undo = {
+            param($g)
+            Remove-NetQosPolicy -Name ('Jordans ' + $g.Id) -ErrorAction SilentlyContinue | Out-Null
+            Remove-NetQosPolicy -Name ('Pulse ' + $g.Id) -ErrorAction SilentlyContinue | Out-Null
+        }
+    }
+    [pscustomobject]@{
+        Id = 'cpu-priority'; Name = 'High CPU priority'; Level = 80; Risk = 'Medium'; Exp = $true
+        Desc = 'Windows gives this game more CPU time than your other apps.'
+        Detect = { param($g) (Get-RegValue ("HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\{0}\PerfOptions" -f $g.ExeName) 'CpuPriorityClass') -eq 3 }
+        Apply = { param($g) Set-RegValue ("HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\{0}\PerfOptions" -f $g.ExeName) 'CpuPriorityClass' 3 }
+        Undo = { param($g) Remove-RegValue ("HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\{0}\PerfOptions" -f $g.ExeName) 'CpuPriorityClass' }
+    }
+    [pscustomobject]@{
+        Id = 'io-priority'; Name = 'High disk priority'; Level = 88; Risk = 'Medium'; Exp = $true
+        Desc = 'The game gets disk access before background work, which cuts loading hitches.'
+        Detect = { param($g) (Get-RegValue ("HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\{0}\PerfOptions" -f $g.ExeName) 'IoPriority') -eq 3 }
+        Apply = { param($g) Set-RegValue ("HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\{0}\PerfOptions" -f $g.ExeName) 'IoPriority' 3 }
+        Undo = { param($g) Remove-RegValue ("HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\{0}\PerfOptions" -f $g.ExeName) 'IoPriority' }
+    }
+    [pscustomobject]@{
+        Id = 'mem-priority'; Name = 'Keep in memory'; Level = 92; Risk = 'Medium'; Exp = $true
+        Desc = 'Windows is less likely to push the game out of RAM while you play.'
+        Detect = { param($g) (Get-RegValue ("HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\{0}\PerfOptions" -f $g.ExeName) 'PagePriority') -eq 5 }
+        Apply = { param($g) Set-RegValue ("HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\{0}\PerfOptions" -f $g.ExeName) 'PagePriority' 5 }
+        Undo = { param($g) Remove-RegValue ("HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\{0}\PerfOptions" -f $g.ExeName) 'PagePriority' }
+    }
+    [pscustomobject]@{
+        Id = 'run-as-admin'; Name = 'Run as administrator'; Level = 100; Risk = 'Medium'; Exp = $true
+        Desc = 'The game starts with full rights. Some anti-cheats and overlay tools stop working when you do this.'
+        Detect = { param($g) "$(Get-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers' $g.Exe)" -match 'RUNASADMIN' }
+        Apply = { param($g) Set-AppCompatFlag -Exe $g.Exe -Flag 'RUNASADMIN' }
+        Undo = { param($g) Remove-AppCompatFlag -Exe $g.Exe -Flag 'RUNASADMIN' }
+    }
+)
+
+$script:DnsServers = @(
+    [pscustomobject]@{ Name = 'Cloudflare'; Primary = '1.1.1.1'; Secondary = '1.0.0.1' }
+    [pscustomobject]@{ Name = 'Google'; Primary = '8.8.8.8'; Secondary = '8.8.4.4' }
+    [pscustomobject]@{ Name = 'Quad9'; Primary = '9.9.9.9'; Secondary = '149.112.112.112' }
+    [pscustomobject]@{ Name = 'AdGuard'; Primary = '94.140.14.14'; Secondary = '94.140.15.15' }
+)
+
+# ---------------------------------------------------------------- design system
+#
+# Metaphor: a machinist's bench panel. Warm graphite, safety amber, calibration
+# ticks, condensed industrial headings, mono numerals. One accent colour, used
+# only for the primary action, the active tab mark and applied rows.
+
+$script:Tokens = @{
+    Panel = @{
+        bg0 = '#17140F'; bg1 = '#1D1913'; bg2 = '#241F17'; bg3 = '#2C261C'
+        line = '#332C20'; line2 = '#7A6A4E'
+        ink = '#F0E9DA'; ink2 = '#C0B6A2'; ink3 = '#9A8F7B'
+        accent = '#E7A33E'; accentInk = '#1A1409'
+        danger = '#E27864'; ok = '#8FBF7F'; warn = '#D8B25E'
+        tagbg = '#3A2C15'; tagink = '#F2C983'
+    }
+    Paper = @{
+        bg0 = '#F4EFE4'; bg1 = '#ECE5D6'; bg2 = '#E3DACA'; bg3 = '#D8CDB8'
+        line = '#D6CBB6'; line2 = '#8F7F66'
+        ink = '#211D15'; ink2 = '#4E4736'; ink3 = '#6A6150'
+        accent = '#8A520B'; accentInk = '#FFF6E6'
+        danger = '#A93A28'; ok = '#3C6A34'; warn = '#7A520C'
+        tagbg = '#EAD9BC'; tagink = '#6B4408'
+    }
+}
+
+$script:FDisplay = 'Bahnschrift, Franklin Gothic Medium, Trebuchet MS'
+$script:FBody = 'Corbel, Candara, Trebuchet MS'
+$script:FMono = 'Cascadia Mono, Consolas, Courier New'
+
+$script:SettingsPath = Join-Path $script:Root 'settings.json'
+$script:Settings = @{}
+try {
+    if (Test-Path -LiteralPath $script:SettingsPath) {
+        $script:Settings = Get-Content -LiteralPath $script:SettingsPath -Raw -ErrorAction Stop | ConvertFrom-Json
+    }
+} catch { $script:Settings = @{} }
+
+function Get-Setting {
+    param([string]$Name, $Default = $null)
+    if ($script:Settings -and ($script:Settings.PSObject.Properties.Name -contains $Name)) {
+        $v = $script:Settings.$Name
+        if ($null -ne $v -and "$v" -ne '') { return $v }
+    }
+    return $Default
+}
+
+function Save-Settings {
+    try {
+        $data = [ordered]@{
+            Theme = $script:Theme
+            Tab = $script:Filter
+            ReduceMotion = [bool]$script:ReduceMotion
+            Checked = @($script:Tweaks | Where-Object { $script:State[$_.Id] } | ForEach-Object { $_.Id })
+        }
+        if ($window -and $window.IsLoaded -and -not $script:Closing) {
+            $r = $window.RestoreBounds
+            if ($r.Width -gt 200 -and $r.Height -gt 200) {
+                $data.Width = [int]$r.Width
+                $data.Height = [int]$r.Height
+                $data.Left = [int]$r.Left
+                $data.Top = [int]$r.Top
+                $data.Maximized = ($window.WindowState -eq 'Maximized')
+            }
+        } elseif ($script:Settings) {
+            foreach ($k in 'Width', 'Height', 'Left', 'Top', 'Maximized') {
+                if ($script:Settings.PSObject.Properties.Name -contains $k) { $data[$k] = $script:Settings.$k }
+            }
+        }
+        ($data | ConvertTo-Json -Compress) | Set-Content -LiteralPath $script:SettingsPath -Encoding UTF8 -ErrorAction Stop
+        $script:Settings = [pscustomobject]$data
+    } catch { Write-Log ('Could not save settings: ' + $_.Exception.Message) 'warn' }
+}
+
+function Set-XamlPalette {
+    param([string]$Xaml, [string]$Name)
+    $pal = $script:Tokens[$Name]
+    foreach ($k in $pal.Keys) {
+        $Xaml = [regex]::Replace($Xaml, '(x:Key="' + $k + '"\s+Color=")#[0-9A-Fa-f]{6}"', ('${1}' + $pal[$k] + '"'))
+    }
+    return $Xaml
+}
+
+function Set-Theme {
+    param([string]$Name, [switch]$Rebuild)
+    if (-not $script:Tokens.ContainsKey($Name)) { $Name = 'Panel' }
+    if ($Name -eq $script:Theme) { return }
+    if (-not $window -or -not $window.IsLoaded) { $script:Theme = $Name; Save-Settings; return }
+    $ok = Show-AppDialog -Title ("Switch to the {0} theme?" -f $Name) -Body 'The app closes and opens again in a second so every colour is redrawn. Ticked changes and window position are kept.' -OkText 'Reopen now' -CancelText 'Keep this theme'
+    if ($ok) {
+        $script:Theme = $Name
+        Save-Settings
+        Update-Chrome
+        try {
+            Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"{0}"' -f $PSCommandPath)) | Out-Null
+            $window.Close()
+        } catch {
+            Show-Toast 'Could not reopen. Start the app again by hand.' 'danger'
+        }
+    }
+}
+
+function Br {
+    param([string]$Key)
+    $script:Br[$Key]
+}
+
+function New-AppIcon {
+    try {
+        $s = 64
+        $dv = New-Object System.Windows.Media.DrawingVisual
+        $dc = $dv.RenderOpen()
+        $amber = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.ColorConverter]::ConvertFromString('#E7A33E'))
+        $graph = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.ColorConverter]::ConvertFromString('#17140F'))
+        $dc.DrawRoundedRectangle($amber, $null, [System.Windows.Rect]::new(0, 0, $s, $s), 13, 13)
+        $pen = New-Object System.Windows.Media.Pen $graph, 2.6
+        foreach ($x in 12, 20, 28) { $dc.DrawLine($pen, [System.Windows.Point]::new($x, 46), [System.Windows.Point]::new($x, 53)) }
+        $tf = New-Object System.Windows.Media.Typeface ($script:FDisplay, [System.Windows.FontStyles]::Normal, [System.Windows.FontWeights]::Bold, [System.Windows.FontStretches]::Normal)
+        $ft = New-Object System.Windows.Media.FormattedText ('J', [Globalization.CultureInfo]::InvariantCulture, [Windows.FlowDirection]::LeftToRight, $tf, 38, $graph, 1.0)
+        $dc.DrawText($ft, [System.Windows.Point]::new(13, -1))
+        $dc.Close()
+        $bmp = New-Object System.Windows.Media.Imaging.RenderTargetBitmap ($s, $s, 96, 96, [Windows.Media.PixelFormats]::Pbgra32)
+        $bmp.Render($dv)
+        $bmp.Freeze()
+        return $bmp
+    } catch { return $null }
+}
+
+function Set-DarkTitleBar {
+    try {
+        if (-not ('JordansWin' -as [type])) {
+            Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public class JordansWin {
+    [DllImport("dwmapi.dll", EntryPoint = "DwmSetWindowAttribute")]
+    public static extern int SetInt(IntPtr hwnd, int attr, ref int value, int size);
+    [DllImport("dwmapi.dll", EntryPoint = "DwmSetWindowAttribute")]
+    public static extern int SetUint(IntPtr hwnd, int attr, ref uint value, int size);
+}
+'@
+        }
+        $h = (New-Object System.Windows.Interop.WindowInteropHelper $window).Handle
+        if ($h -eq [IntPtr]::Zero) { return }
+        $dark = if ($script:Theme -eq 'Panel') { 1 } else { 0 }
+        $v = [int]$dark
+        [void][JordansWin]::SetInt($h, 20, [ref]$v, 4)
+        $pal = $script:Tokens[$script:Theme]
+        $bg = $pal['bg0'].TrimStart('#')
+        $rr = [Convert]::ToUInt32($bg.Substring(0, 2), 16)
+        $gg = [Convert]::ToUInt32($bg.Substring(2, 2), 16)
+        $bb = [Convert]::ToUInt32($bg.Substring(4, 2), 16)
+        $colorref = [uint32]($rr -bor ($gg -shl 8) -bor ($bb -shl 16))
+        [void][JordansWin]::SetUint($h, 35, [ref]$colorref, 4)
+        $ink = $pal['ink'].TrimStart('#')
+        $tr = [Convert]::ToUInt32($ink.Substring(0, 2), 16)
+        $tg = [Convert]::ToUInt32($ink.Substring(2, 2), 16)
+        $tb = [Convert]::ToUInt32($ink.Substring(4, 2), 16)
+        $textref = [uint32]($tr -bor ($tg -shl 8) -bor ($tb -shl 16))
+        [void][JordansWin]::SetUint($h, 36, [ref]$textref, 4)
+    } catch { }
+}
+
+# ---------------------------------------------------------------- XAML
+
+$script:Xaml = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Name="Root" Title="Jordans PC Optimizer" Height="860" Width="1260"
+        MinHeight="660" MinWidth="1080" WindowStartupLocation="CenterScreen"
+        Background="{DynamicResource bg0}" Foreground="{DynamicResource ink}"
+        FontFamily="Corbel, Candara" FontSize="13" UseLayoutRounding="True"
+        TextOptions.TextFormattingMode="Display">
+  <Window.Resources>
+    <SolidColorBrush x:Key="bg0" Color="#17140F"/>
+    <SolidColorBrush x:Key="bg1" Color="#1D1913"/>
+    <SolidColorBrush x:Key="bg2" Color="#241F17"/>
+    <SolidColorBrush x:Key="bg3" Color="#2C261C"/>
+    <SolidColorBrush x:Key="line" Color="#332C20"/>
+    <SolidColorBrush x:Key="line2" Color="#4A4030"/>
+    <SolidColorBrush x:Key="ink" Color="#F0E9DA"/>
+    <SolidColorBrush x:Key="ink2" Color="#C0B6A2"/>
+    <SolidColorBrush x:Key="ink3" Color="#9A8F7B"/>
+    <SolidColorBrush x:Key="accent" Color="#E7A33E"/>
+    <SolidColorBrush x:Key="accentInk" Color="#1A1409"/>
+    <SolidColorBrush x:Key="danger" Color="#E27864"/>
+    <SolidColorBrush x:Key="ok" Color="#8FBF7F"/>
+    <SolidColorBrush x:Key="warn" Color="#D8B25E"/>
+    <SolidColorBrush x:Key="tagbg" Color="#3A2C15"/>
+    <SolidColorBrush x:Key="tagink" Color="#F2C983"/>
+
+    <Style x:Key="Card" TargetType="Border">
+      <Setter Property="Background" Value="{DynamicResource bg1}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource line}"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="CornerRadius" Value="4"/>
+      <Setter Property="Padding" Value="16,14"/>
+    </Style>
+
+    <Style x:Key="Flat" TargetType="Button">
+      <Setter Property="Foreground" Value="{DynamicResource ink2}"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource line2}"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Padding" Value="13,6"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="b" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="4" Padding="{TemplateBinding Padding}" SnapsToDevicePixels="True">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="False"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="b" Property="Background" Value="{DynamicResource bg2}"/>
+                <Setter Property="Foreground" Value="{DynamicResource ink}"/>
+              </Trigger>
+              <Trigger Property="IsPressed" Value="True">
+                <Setter TargetName="b" Property="Background" Value="{DynamicResource bg3}"/>
+              </Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True">
+                <Setter TargetName="b" Property="BorderBrush" Value="{DynamicResource accent}"/>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter TargetName="b" Property="Opacity" Value="0.4"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style x:Key="Primary" TargetType="Button">
+      <Setter Property="Foreground" Value="{DynamicResource accentInk}"/>
+      <Setter Property="Background" Value="{DynamicResource accent}"/>
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="Padding" Value="16,8"/>
+      <Setter Property="FontFamily" Value="Bahnschrift, Franklin Gothic Medium"/>
+      <Setter Property="FontSize" Value="13.5"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="b" Background="{TemplateBinding Background}" BorderThickness="1" BorderBrush="Transparent" CornerRadius="4" Padding="{TemplateBinding Padding}" SnapsToDevicePixels="True">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="False"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="b" Property="Background" Value="{DynamicResource ink}"/>
+                <Setter Property="Foreground" Value="{DynamicResource bg0}"/>
+              </Trigger>
+              <Trigger Property="IsPressed" Value="True">
+                <Setter TargetName="b" Property="Background" Value="{DynamicResource warn}"/>
+              </Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True">
+                <Setter TargetName="b" Property="BorderBrush" Value="{DynamicResource ink}"/>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter TargetName="b" Property="Opacity" Value="0.35"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style x:Key="Nav" TargetType="Button">
+      <Setter Property="Foreground" Value="{DynamicResource ink2}"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="BorderBrush" Value="Transparent"/>
+      <Setter Property="BorderThickness" Value="2,0,0,0"/>
+      <Setter Property="Padding" Value="10,7"/>
+      <Setter Property="Margin" Value="0,0,0,1"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="b" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="0" Padding="{TemplateBinding Padding}" SnapsToDevicePixels="True">
+              <ContentPresenter HorizontalAlignment="Stretch" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="b" Property="Background" Value="{DynamicResource bg2}"/>
+                <Setter Property="Foreground" Value="{DynamicResource ink}"/>
+              </Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True">
+                <Setter TargetName="b" Property="Background" Value="{DynamicResource bg2}"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style x:Key="Search" TargetType="TextBox">
+      <Setter Property="Background" Value="{DynamicResource bg0}"/>
+      <Setter Property="Foreground" Value="{DynamicResource ink}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource line}"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Padding" Value="9,6"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="CaretBrush" Value="{DynamicResource accent}"/>
+      <Setter Property="SelectionBrush" Value="{DynamicResource accent}"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="TextBox">
+            <Border x:Name="b" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="3">
+              <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsKeyboardFocused" Value="True">
+                <Setter TargetName="b" Property="BorderBrush" Value="{DynamicResource accent}"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style x:Key="LevelSlider" TargetType="Slider">
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Focusable" Value="False"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Slider">
+            <Grid Height="22" Background="Transparent">
+              <Border Height="3" CornerRadius="1" Background="{DynamicResource line2}" VerticalAlignment="Center"/>
+              <Track x:Name="PART_Track">
+                <Track.DecreaseRepeatButton>
+                  <RepeatButton Command="Slider.DecreaseLarge" Focusable="False" Opacity="0" Background="Transparent" BorderThickness="0"/>
+                </Track.DecreaseRepeatButton>
+                <Track.IncreaseRepeatButton>
+                  <RepeatButton Command="Slider.IncreaseLarge" Focusable="False" Opacity="0" Background="Transparent" BorderThickness="0"/>
+                </Track.IncreaseRepeatButton>
+                <Track.Thumb>
+                  <Thumb Width="12" Height="18" Cursor="Hand">
+                    <Thumb.Template>
+                      <ControlTemplate TargetType="Thumb">
+                        <Border Width="12" Height="18" CornerRadius="2" Background="{DynamicResource accent}" BorderBrush="{DynamicResource bg0}" BorderThickness="1"/>
+                      </ControlTemplate>
+                    </Thumb.Template>
+                  </Thumb>
+                </Track.Thumb>
+              </Track>
+            </Grid>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style x:Key="TweakCheck" TargetType="CheckBox">
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="CheckBox">
+            <Grid Width="24" Height="24" Background="Transparent">
+              <Border x:Name="Ring" Width="24" Height="24" CornerRadius="3" BorderThickness="1" BorderBrush="Transparent"/>
+              <Border x:Name="Box" Width="18" Height="18" CornerRadius="2" BorderThickness="1.5" BorderBrush="{DynamicResource line2}" Background="{DynamicResource bg0}"/>
+              <Path x:Name="Tick" Data="M 1 5 L 4 8 L 9.5 1.5" Stroke="{DynamicResource accentInk}" StrokeThickness="2"
+                    StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                    HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"/>
+            </Grid>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="Box" Property="Background" Value="{DynamicResource accent}"/>
+                <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource accent}"/>
+                <Setter TargetName="Tick" Property="Visibility" Value="Visible"/>
+              </Trigger>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource accent}"/>
+              </Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True">
+                <Setter TargetName="Ring" Property="BorderBrush" Value="{DynamicResource accent}"/>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter Property="Opacity" Value="0.45"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style x:Key="CheckRow" TargetType="CheckBox">
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Foreground" Value="{DynamicResource ink2}"/>
+      <Setter Property="FontSize" Value="12.5"/>
+      <Setter Property="Margin" Value="0,0,16,8"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="CheckBox">
+            <Grid Background="Transparent">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="17"/>
+                <ColumnDefinition Width="Auto"/>
+              </Grid.ColumnDefinitions>
+              <Border x:Name="Box" Width="15" Height="15" CornerRadius="2" BorderThickness="1.5" BorderBrush="{DynamicResource line2}" Background="{DynamicResource bg0}" VerticalAlignment="Center"/>
+              <Path x:Name="Tick" Grid.Column="0" Data="M 1 4 L 3.2 6.4 L 8 1.2" Stroke="{DynamicResource accentInk}" StrokeThickness="1.8"
+                    StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Width="10" Height="8"
+                    HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"/>
+              <ContentPresenter Grid.Column="1" Margin="8,0,0,0" VerticalAlignment="Center"/>
+            </Grid>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="Box" Property="Background" Value="{DynamicResource accent}"/>
+                <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource accent}"/>
+                <Setter TargetName="Tick" Property="Visibility" Value="Visible"/>
+                <Setter Property="Foreground" Value="{DynamicResource ink}"/>
+              </Trigger>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource accent}"/>
+              </Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True">
+                <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource ink}"/>
+              </Trigger>
+              <Trigger Property="IsEnabled" Value="False">
+                <Setter Property="Opacity" Value="0.6"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style x:Key="Bar" TargetType="ProgressBar">
+      <Setter Property="Foreground" Value="{DynamicResource accent}"/>
+      <Setter Property="Background" Value="{DynamicResource bg3}"/>
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ProgressBar">
+            <Border Background="{TemplateBinding Background}" CornerRadius="1" ClipToBounds="True">
+              <Grid>
+                <Border x:Name="PART_Track" Background="Transparent"/>
+                <Border x:Name="PART_Indicator" Background="{TemplateBinding Foreground}" HorizontalAlignment="Left" CornerRadius="1"/>
+              </Grid>
+            </Border>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style x:Key="PaletteItem" TargetType="ListBoxItem">
+      <Setter Property="Foreground" Value="{DynamicResource ink}"/>
+      <Setter Property="Padding" Value="10,6"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ListBoxItem">
+            <Border x:Name="b" Background="Transparent" BorderBrush="Transparent" BorderThickness="2,0,0,0" CornerRadius="2" Padding="{TemplateBinding Padding}">
+              <ContentPresenter/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="b" Property="Background" Value="{DynamicResource bg2}"/>
+              </Trigger>
+              <Trigger Property="IsSelected" Value="True">
+                <Setter TargetName="b" Property="Background" Value="{DynamicResource bg2}"/>
+                <Setter TargetName="b" Property="BorderBrush" Value="{DynamicResource accent}"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style TargetType="ToolTip">
+      <Setter Property="Background" Value="{DynamicResource bg3}"/>
+      <Setter Property="Foreground" Value="{DynamicResource ink}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource line2}"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Padding" Value="9,6"/>
+      <Setter Property="FontSize" Value="12.5"/>
+      <Setter Property="MaxWidth" Value="360"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ToolTip">
+            <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="3" Padding="{TemplateBinding Padding}">
+              <ContentPresenter/>
+            </Border>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+
+    <Style TargetType="ScrollBar">
+      <Setter Property="Width" Value="10"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ScrollBar">
+            <Grid Background="Transparent">
+              <Track x:Name="PART_Track" IsDirectionReversed="True" Maximum="{TemplateBinding Maximum}" Minimum="{TemplateBinding Minimum}" Value="{TemplateBinding Value}" ViewportSize="{TemplateBinding ViewportSize}">
+                <Track.DecreaseRepeatButton>
+                  <RepeatButton Command="ScrollBar.PageUpCommand" Opacity="0" Focusable="False" Background="Transparent" BorderThickness="0"/>
+                </Track.DecreaseRepeatButton>
+                <Track.Thumb>
+                  <Thumb>
+                    <Thumb.Template>
+                      <ControlTemplate TargetType="Thumb">
+                        <Border Background="{DynamicResource line2}" CornerRadius="4" Margin="2,0"/>
+                      </ControlTemplate>
+                    </Thumb.Template>
+                  </Thumb>
+                </Track.Thumb>
+                <Track.IncreaseRepeatButton>
+                  <RepeatButton Command="ScrollBar.PageDownCommand" Opacity="0" Focusable="False" Background="Transparent" BorderThickness="0"/>
+                </Track.IncreaseRepeatButton>
+              </Track>
+            </Grid>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+  </Window.Resources>
+
+  <Grid>
+    <Grid.RowDefinitions>
+      <RowDefinition Height="64"/>
+      <RowDefinition Height="*"/>
+      <RowDefinition Height="62"/>
+    </Grid.RowDefinitions>
+
+    <Grid Grid.Row="0" Margin="20,0">
+      <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+        <Canvas Width="26" Height="22" Margin="0,0,10,0" VerticalAlignment="Center">
+          <Rectangle Canvas.Left="0" Canvas.Top="9" Width="2" Height="6" Fill="{DynamicResource line2}"/>
+          <Rectangle Canvas.Left="4" Canvas.Top="5" Width="2" Height="14" Fill="{DynamicResource accent}"/>
+          <Rectangle Canvas.Left="8" Canvas.Top="9" Width="2" Height="6" Fill="{DynamicResource line2}"/>
+          <Rectangle Canvas.Left="12" Canvas.Top="0" Width="2" Height="22" Fill="{DynamicResource accent}"/>
+        </Canvas>
+        <StackPanel VerticalAlignment="Center">
+          <StackPanel Orientation="Horizontal">
+            <TextBlock Text="Jordans" FontFamily="Bahnschrift, Franklin Gothic Medium" FontSize="19" FontWeight="SemiBold" Foreground="{DynamicResource ink}"/>
+            <TextBlock Text="PC Optimizer" FontSize="13" Foreground="{DynamicResource ink3}" Margin="6,0,0,1" VerticalAlignment="Bottom"/>
+          </StackPanel>
+          <TextBlock x:Name="HeaderSub" FontSize="12" Foreground="{DynamicResource ink3}" Margin="0,1,0,0"/>
+        </StackPanel>
+      </StackPanel>
+      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+        <Ellipse x:Name="AdminLed" Width="7" Height="7" Fill="{DynamicResource ok}" VerticalAlignment="Center" Margin="0,0,7,0"/>
+        <TextBlock x:Name="AdminText" Text="Administrator" FontSize="12" Foreground="{DynamicResource ink2}" VerticalAlignment="Center"/>
+        <Border Width="1" Height="14" Background="{DynamicResource line}" Margin="14,0"/>
+        <TextBlock x:Name="HeaderInfo" FontSize="12" Foreground="{DynamicResource ink3}" VerticalAlignment="Center"/>
+      </StackPanel>
+    </Grid>
+
+    <Grid Grid.Row="1">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="240"/>
+        <ColumnDefinition Width="*"/>
+      </Grid.ColumnDefinitions>
+
+      <Border Grid.Column="0" Background="{DynamicResource bg1}" BorderBrush="{DynamicResource line}" BorderThickness="0,0,1,0">
+        <DockPanel Margin="12,14,12,12">
+          <StackPanel DockPanel.Dock="Bottom">
+            <Border Height="1" Background="{DynamicResource line}" Margin="0,10,0,10"/>
+            <CheckBox x:Name="RestoreChk" Content="Restore point before a batch" IsChecked="True" Style="{StaticResource CheckRow}" FontSize="12" Margin="2,0,0,4" ToolTip="Windows saves a rollback point before the batch runs. It can take 10 seconds and may be skipped if System Restore is off."/>
+            <TextBlock Text="Undo puts Windows defaults back, not your old custom values." FontSize="11.5" Foreground="{DynamicResource ink3}" TextWrapping="Wrap" Margin="2,0,0,10"/>
+            <Border Height="1" Background="{DynamicResource line}" Margin="0,0,0,10"/>
+            <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+              <Button x:Name="ThemePanel" Content="Panel" Style="{StaticResource Flat}" Padding="10,4" FontSize="12" Margin="0,0,4,0"/>
+              <Button x:Name="ThemePaper" Content="Paper" Style="{StaticResource Flat}" Padding="10,4" FontSize="12"/>
+            </StackPanel>
+            <Button x:Name="BtnKeys" Content="Command palette" Style="{StaticResource Flat}" Padding="10,5" FontSize="12" HorizontalContentAlignment="Left" ToolTip="Search every change and action. Shortcut: Ctrl+K"/>
+            <TextBlock x:Name="SideFoot" Text="" FontSize="11.5" Foreground="{DynamicResource ink3}" Margin="2,8,0,0"/>
+          </StackPanel>
+
+          <StackPanel>
+            <Grid>
+              <TextBox x:Name="SearchBox" Style="{StaticResource Search}" Height="32" ToolTip="Filter changes by name or description. Ctrl+K opens the command palette."/>
+              <TextBlock x:Name="SearchHint" Text="Search changes" IsHitTestVisible="False" Margin="11,0" VerticalAlignment="Center" Foreground="{DynamicResource ink3}" FontSize="13"/>
+            </Grid>
+            <StackPanel x:Name="NavPanel" Margin="0,14,0,0">
+              <Button x:Name="NavAll" Tag="All" Style="{StaticResource Nav}"/>
+              <Button x:Name="NavSystem" Tag="System" Style="{StaticResource Nav}"/>
+              <Button x:Name="NavPrivacy" Tag="Privacy" Style="{StaticResource Nav}"/>
+              <Button x:Name="NavNetwork" Tag="Network" Style="{StaticResource Nav}"/>
+              <Button x:Name="NavGames" Tag="Games" Style="{StaticResource Nav}"/>
+              <Button x:Name="NavPing" Tag="Ping" Style="{StaticResource Nav}"/>
+              <Button x:Name="NavVisual" Tag="Visual" Style="{StaticResource Nav}"/>
+              <Button x:Name="NavRegistry" Tag="Registry" Style="{StaticResource Nav}"/>
+              <Button x:Name="NavMaintenance" Tag="Maintenance" Style="{StaticResource Nav}"/>
+            </StackPanel>
+          </StackPanel>
+        </DockPanel>
+      </Border>
+
+      <Grid Grid.Column="1">
+        <Grid.RowDefinitions>
+          <RowDefinition Height="*"/>
+          <RowDefinition Height="124"/>
+        </Grid.RowDefinitions>
+
+        <ScrollViewer x:Name="Scroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="20,14,14,6">
+          <StackPanel x:Name="ListPanel" MaxWidth="1080" HorizontalAlignment="Left"/>
+        </ScrollViewer>
+
+        <Border Grid.Row="1" Background="{DynamicResource bg0}" BorderBrush="{DynamicResource line}" BorderThickness="0,1,0,0" Padding="20,7,14,8">
+          <Grid>
+            <Grid.RowDefinitions>
+              <RowDefinition Height="Auto"/>
+              <RowDefinition Height="*"/>
+            </Grid.RowDefinitions>
+            <Grid Grid.Row="0">
+              <TextBlock Text="Activity" FontSize="11.5" Foreground="{DynamicResource ink3}"/>
+              <Button x:Name="BtnOpenLog" Content="Open log file" Style="{StaticResource Flat}" Padding="8,2" FontSize="11.5" HorizontalAlignment="Right" BorderThickness="0" ToolTip="Open the text log in Notepad"/>
+            </Grid>
+            <TextBox Grid.Row="1" x:Name="LogBox" Background="Transparent" BorderThickness="0" Foreground="{DynamicResource ink3}"
+                     FontFamily="Cascadia Mono, Consolas" FontSize="11.5" IsReadOnly="True" TextWrapping="Wrap" IsTabStop="False"
+                     VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"/>
+          </Grid>
+        </Border>
+      </Grid>
+    </Grid>
+
+    <Grid Grid.Row="2" Margin="20,0">
+      <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+        <TextBlock x:Name="StatusText" Text="Ready." FontSize="12.5" Foreground="{DynamicResource ink2}" VerticalAlignment="Center"/>
+        <ProgressBar x:Name="Bar" Style="{StaticResource Bar}" Width="120" Height="3" Minimum="0" Maximum="100" Value="0" VerticalAlignment="Center" Margin="12,0,0,0"/>
+      </StackPanel>
+      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+        <Button x:Name="BtnSafe" Content="Select safe" Style="{StaticResource Flat}" Margin="0,0,6,0" ToolTip="Ticks every change that is not marked experimental. Game options stay off."/>
+        <Button x:Name="BtnScan" Content="Rescan" Style="{StaticResource Flat}" Margin="0,0,6,0" ToolTip="Re-reads which changes are active on this PC. Shortcut: F5"/>
+        <Button x:Name="BtnUndo" Content="Undo" Style="{StaticResource Flat}" Margin="0,0,10,0" ToolTip="Puts back the Windows defaults for changes marked APPLIED"/>
+        <Button x:Name="BtnApply" Content="Apply 0 changes" Style="{StaticResource Primary}" ToolTip="Applies the ticked changes. Shortcut: Ctrl+Enter"/>
+      </StackPanel>
+    </Grid>
+
+    <Grid x:Name="Overlay" Grid.RowSpan="3" Background="#B8000000" Visibility="Collapsed">
+      <Border x:Name="DialogCard" Width="480" Background="{DynamicResource bg1}" BorderBrush="{DynamicResource line2}" BorderThickness="1" CornerRadius="4" Padding="24,20" HorizontalAlignment="Center" VerticalAlignment="Center">
+        <StackPanel>
+          <TextBlock x:Name="DialogTitle" Text="Confirm" FontFamily="Bahnschrift, Franklin Gothic Medium" FontSize="19" FontWeight="SemiBold" Foreground="{DynamicResource ink}" TextWrapping="Wrap"/>
+          <TextBlock x:Name="DialogBody" Text="" FontSize="13" Foreground="{DynamicResource ink2}" TextWrapping="Wrap" Margin="0,9,0,0"/>
+          <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,20,0,0">
+            <Button x:Name="DialogCancel" Content="Cancel" Style="{StaticResource Flat}" Margin="0,0,8,0"/>
+            <Button x:Name="DialogOk" Content="Continue" Style="{StaticResource Primary}"/>
+          </StackPanel>
+        </StackPanel>
+      </Border>
+    </Grid>
+
+    <Grid x:Name="Palette" Grid.RowSpan="3" Background="#B8000000" Visibility="Collapsed">
+      <Border Width="600" MaxHeight="470" VerticalAlignment="Top" HorizontalAlignment="Center" Margin="0,84,0,0" Background="{DynamicResource bg1}" BorderBrush="{DynamicResource line2}" BorderThickness="1" CornerRadius="4">
+        <StackPanel>
+          <Grid Margin="12,10,12,4">
+            <TextBox x:Name="PaletteInput" Style="{StaticResource Search}" FontSize="15" BorderThickness="0" Background="Transparent" Height="34"/>
+            <TextBlock x:Name="PaletteHint" Text="Type a change or an action" IsHitTestVisible="False" Margin="11,0" VerticalAlignment="Center" Foreground="{DynamicResource ink3}" FontSize="15"/>
+          </Grid>
+          <Border Height="1" Background="{DynamicResource line}"/>
+          <ListBox x:Name="PaletteList" Background="Transparent" BorderThickness="0" MaxHeight="330" Margin="6,6,6,4" ItemContainerStyle="{StaticResource PaletteItem}"/>
+          <TextBlock Text="Up and Down move   Enter runs   Esc closes" FontSize="11.5" Foreground="{DynamicResource ink3}" Margin="14,0,14,12"/>
+        </StackPanel>
+      </Border>
+    </Grid>
+
+    <Border x:Name="ToastBar" Grid.RowSpan="3" VerticalAlignment="Bottom" HorizontalAlignment="Right" Margin="0,0,20,74" Background="{DynamicResource bg3}" BorderBrush="{DynamicResource line2}" BorderThickness="1" CornerRadius="4" Padding="14,8" Visibility="Collapsed">
+      <StackPanel Orientation="Horizontal">
+        <Ellipse x:Name="ToastDot" Width="6" Height="6" Fill="{DynamicResource ok}" VerticalAlignment="Center" Margin="0,0,9,0"/>
+        <TextBlock x:Name="ToastText" Text="" FontSize="12.5" Foreground="{DynamicResource ink}" VerticalAlignment="Center"/>
+      </StackPanel>
+    </Border>
+  </Grid>
+</Window>
+'@
+
+# ---------------------------------------------------------------- self test
+
+function Invoke-SelfTest {
+    $fail = 0
+    $ids = @{}
+    foreach ($t in $script:Tweaks) {
+        foreach ($field in 'Id', 'Name', 'Cat', 'Desc', 'Risk') {
+            if (-not $t.$field) { Write-Host "FAIL: $($t.Id) is missing '$field'" -ForegroundColor Red; $fail++ }
+        }
+        if ($ids.ContainsKey($t.Id)) { Write-Host "FAIL: duplicate id '$($t.Id)'" -ForegroundColor Red; $fail++ }
+        $ids[$t.Id] = $true
+        if ($t.Cat -notin @('System', 'Privacy', 'Network', 'Ping', 'Visual', 'Registry', 'Maintenance', 'Games')) { Write-Host "FAIL: $($t.Id) has bad category '$($t.Cat)'" -ForegroundColor Red; $fail++ }
+        if ($t.Cat -eq 'Games') { Write-Host "FAIL: game entries must not live in the base tweak list" -ForegroundColor Red; $fail++ }
+        if ($t.Risk -notin @('Low', 'Medium', 'High')) { Write-Host "FAIL: $($t.Id) has bad risk '$($t.Risk)'" -ForegroundColor Red; $fail++ }
+        if (-not $t.Apply) { Write-Host "FAIL: $($t.Id) has no Apply block" -ForegroundColor Red; $fail++ }
+        if (-not $t.OneShot) {
+            if (-not $t.Detect) { Write-Host "FAIL: $($t.Id) has no Detect block" -ForegroundColor Red; $fail++ }
+            if (-not $t.Undo) { Write-Host "FAIL: $($t.Id) has no Undo block" -ForegroundColor Red; $fail++ }
+        }
+    }
+    $gids = @{}
+    foreach ($o in $script:GameOptions) {
+        if (-not $o.Id -or -not $o.Name) { Write-Host 'FAIL: a game option has no id or name' -ForegroundColor Red; $fail++ }
+        if ($gids.ContainsKey($o.Id)) { Write-Host "FAIL: duplicate game option '$($o.Id)'" -ForegroundColor Red; $fail++ }
+        $gids[$o.Id] = $true
+        foreach ($f in 'Detect', 'Apply', 'Undo') {
+            if (-not $o.$f) { Write-Host "FAIL: game option $($o.Id) has no $f block" -ForegroundColor Red; $fail++ }
+        }
+        if ($o.Level -lt 1 -or $o.Level -gt 100) { Write-Host "FAIL: game option $($o.Id) has no useful Level" -ForegroundColor Red; $fail++ }
+    }
+    Write-Host ('Game options: {0}' -f $script:GameOptions.Count)
+    try {
+        $w = [Windows.Markup.XamlReader]::Parse($script:Xaml)
+        foreach ($n in 'ListPanel', 'LogBox', 'StatusText', 'Bar', 'BtnApply', 'BtnUndo', 'BtnSafe', 'BtnScan', 'HeaderSub', 'HeaderInfo', 'NavPing', 'NavGames', 'NavVisual', 'NavRegistry', 'SearchBox', 'SearchHint', 'RestoreChk', 'ThemePanel', 'ThemePaper', 'BtnKeys', 'PaletteInput', 'PaletteHint', 'PaletteList', 'ToastBar', 'DialogOk', 'DialogCancel', 'AdminText', 'SideFoot') {
+            if (-not $w.FindName($n)) { Write-Host "FAIL: XAML element '$n' not found" -ForegroundColor Red; $fail++ }
+        }
+        $w.Close()
+    } catch {
+        Write-Host "FAIL: XAML did not parse: $($_.Exception.Message)" -ForegroundColor Red
+        $fail++
+    }
+    Write-Host ("Tweaks: {0} checked, {1} failure(s)." -f $script:Tweaks.Count, $fail) -ForegroundColor $(if ($fail) { 'Red' } else { 'Green' })
+    return $fail
+}
+
+# ---------------------------------------------------------------- boot
+
+Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Xaml
+
+if ($SelfTest) {
+    $n = Invoke-SelfTest
+    exit $n
+}
+
+# Elevation: tweaks need admin rights.
+$principal = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
+$isAdmin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if (-not $isAdmin -and -not $SmokeTest -and -not $NoElevate) {
+    try {
+        Start-Process -FilePath 'powershell.exe' -Verb RunAs -ArgumentList @(
+            '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', ('"{0}"' -f $PSCommandPath), '-StartTab', $StartTab
+        ) | Out-Null
+        exit
+    } catch {
+        [System.Windows.MessageBox]::Show('Jordans PC Optimizer needs administrator rights, and the elevation prompt was refused.', 'Jordans PC Optimizer') | Out-Null
+        exit 1
+    }
+}
+
+$themeName = Get-Setting 'Theme' 'Panel'
+if (-not $script:Tokens.ContainsKey($themeName)) { $themeName = 'Panel' }
+$script:Theme = $themeName
+$script:Xaml = Set-XamlPalette $script:Xaml $themeName
+
+# Per-monitor DPI: Windows scales the window; text stays crisp at 125, 150, 200%.
+try {
+    if (-not ('JordansDpi' -as [type])) {
+        Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public class JordansDpi {
+    [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+}
+'@
+    }
+    [void][JordansDpi]::SetProcessDpiAwarenessContext([IntPtr](-4))
+} catch { }
+
+$window = [Windows.Markup.XamlReader]::Parse($script:Xaml)
+$script:IsAdmin = $isAdmin
+$script:CardIndex = @{}
+$script:ModalOpen = $false
+$script:DialogFrame = $null
+$script:DialogAnswer = $null
+$script:RecentItems = @()
+
+$script:ListPanel = $window.FindName('ListPanel')
+$script:Scroll = $window.FindName('Scroll')
+$script:LogBox = $window.FindName('LogBox')
+$script:Status = $window.FindName('StatusText')
+$script:Bar = $window.FindName('Bar')
+$script:BtnApply = $window.FindName('BtnApply')
+$script:BtnUndo = $window.FindName('BtnUndo')
+$script:BtnSafe = $window.FindName('BtnSafe')
+$script:BtnScan = $window.FindName('BtnScan')
+$script:SearchBox = $window.FindName('SearchBox')
+$script:SearchHint = $window.FindName('SearchHint')
+
+$script:Br = @{}
+foreach ($k in $script:Tokens['Panel'].Keys) { $script:Br[$k] = $window.FindResource($k) }
+
+$window.FontFamily = New-Object System.Windows.Media.FontFamily $script:FBody
+$window.Icon = New-AppIcon
+$window.Add_SourceInitialized({ Set-DarkTitleBar })
+
+function Set-NavContent {
+    $counts = @{ All = $script:Tweaks.Count }
+    foreach ($t in $script:Tweaks) {
+        if ($counts.ContainsKey($t.Cat)) { $counts[$t.Cat]++ } else { $counts[$t.Cat] = 1 }
+    }
+    $counts['Games'] = @($script:Games).Count
+    foreach ($tag in 'All', 'System', 'Privacy', 'Network', 'Games', 'Ping', 'Visual', 'Registry', 'Maintenance') {
+        $b = $window.FindName('Nav' + $tag)
+        if (-not $b) { continue }
+        $g = New-Object System.Windows.Controls.Grid
+        $lab = New-Object System.Windows.Controls.TextBlock
+        $lab.Text = if ($tag -eq 'All') { 'All changes' } elseif ($tag -eq 'Ping') { 'Ping lab' } else { $tag }
+        $lab.FontSize = 13
+        $lab.VerticalAlignment = 'Center'
+        [void]$g.Children.Add($lab)
+        if ($counts.ContainsKey($tag) -and $counts[$tag]) {
+            $cnt = New-Object System.Windows.Controls.TextBlock
+            $cnt.Text = "$($counts[$tag])"
+            $cnt.FontFamily = New-Object System.Windows.Media.FontFamily $script:FMono
+            $cnt.FontSize = 11
+            $cnt.Opacity = 0.5
+            $cnt.HorizontalAlignment = 'Right'
+            $cnt.VerticalAlignment = 'Center'
+            [void]$g.Children.Add($cnt)
+        }
+        $b.Content = $g
+        $autoName = $lab.Text
+        if ($counts.ContainsKey($tag) -and $counts[$tag]) { $autoName = "$autoName, $($counts[$tag]) entries" }
+        [System.Windows.Automation.AutomationProperties]::SetName($b, $autoName)
+    }
+}
+
+function Update-Chrome {
+    $adminText = $window.FindName('AdminText')
+    $led = $window.FindName('AdminLed')
+    if ($adminText -and $led) {
+        if ($script:IsAdmin) {
+            $adminText.Text = 'Administrator'
+            $led.Fill = Br 'ok'
+        } else {
+            $adminText.Text = 'Not elevated'
+            $led.Fill = Br 'danger'
+        }
+    }
+    $side = $window.FindName('SideFoot')
+    if ($side) { $side.Text = '{0} changes   |   {1} games' -f $script:Tweaks.Count, @($script:Games).Count }
+    foreach ($pair in @(@('Panel', 'ThemePanel'), @('Paper', 'ThemePaper'))) {
+        $b = $window.FindName($pair[1])
+        if (-not $b) { continue }
+        if ($script:Theme -eq $pair[0]) {
+            $b.BorderBrush = Br 'accent'
+            $b.Foreground = Br 'accent'
+        } else {
+            $b.BorderBrush = Br 'line2'
+            $b.Foreground = Br 'ink3'
+        }
+    }
+    Set-NavContent
+}
+
+Write-Log ('Jordans PC Optimizer started as {0} on {1}.' -f $env:USERNAME, $env:COMPUTERNAME)
+
+$os = try { (Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).Caption } catch { 'Windows' }
+$ram = try { [math]::Round((Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).TotalPhysicalMemory / 1GB, 1) } catch { 0 }
+$window.FindName('HeaderSub').Text = "$env:COMPUTERNAME    |    $ram GB RAM"
+$window.FindName('HeaderInfo').Text = $os
+$window.FindName('DialogOk').Add_Click({ if ($script:DialogFrame) { $script:DialogAnswer = $true; $script:DialogFrame.Continue = $false } })
+$window.FindName('DialogCancel').Add_Click({ if ($script:DialogFrame) { $script:DialogAnswer = $false; $script:DialogFrame.Continue = $false } })
+
+# Restore the window where it was last time, but only on a screen that exists now.
+$savedW = [int](Get-Setting 'Width' 0); $savedH = [int](Get-Setting 'Height' 0)
+$savedL = Get-Setting 'Left' $null; $savedT = Get-Setting 'Top' $null
+if ($savedW -ge 1080 -and $savedH -ge 660) { $window.Width = $savedW; $window.Height = $savedH }
+if ($null -ne $savedL -and $null -ne $savedT) {
+    $vl = [System.Windows.SystemParameters]::VirtualScreenLeft
+    $vt = [System.Windows.SystemParameters]::VirtualScreenTop
+    $vw = [System.Windows.SystemParameters]::VirtualScreenWidth
+    $vh = [System.Windows.SystemParameters]::VirtualScreenHeight
+    $x = [int]$savedL; $y = [int]$savedT
+    if ($x -ge $vl -and $x -lt ($vl + $vw - 200) -and $y -ge $vt -and $y -lt ($vt + $vh - 200)) {
+        $window.WindowStartupLocation = 'Manual'
+        $window.Left = $x
+        $window.Top = $y
+    }
+}
+if (Get-Setting 'Maximized' $false) { $window.WindowState = 'Maximized' }
+
+if (Get-Setting 'ReduceMotion' $false) { $script:ReduceMotion = $true }
+if (-not [System.Windows.SystemParameters]::ClientAreaAnimation) { $script:ReduceMotion = $true }
+foreach ($savedId in @(Get-Setting 'Checked' @())) {
+    if (@($script:Tweaks | Where-Object { $_.Id -eq $savedId }).Count -gt 0) { $script:State[$savedId] = $true }
+}
+Update-Chrome
+
+# ---------------------------------------------------------------- ui pieces
+
+function New-Tag {
+    param([string]$Text, [string]$InkKey = 'tagink', [string]$BackKey = 'tagbg')
+    $b = New-Object System.Windows.Controls.Border
+    $b.Background = Br $BackKey
+    $b.CornerRadius = [System.Windows.CornerRadius]::new(2)
+    $b.Padding = [System.Windows.Thickness]::new(5, 1, 5, 2)
+    $b.Margin = [System.Windows.Thickness]::new(0, 0, 6, 2)
+    $b.VerticalAlignment = 'Center'
+    $tb = New-Object System.Windows.Controls.TextBlock
+    $tb.Text = $Text
+    $tb.FontSize = 10
+    $tb.FontWeight = 'SemiBold'
+    $tb.Foreground = Br $InkKey
+    $b.Child = $tb
+    return $b
+}
+
+function Update-SelectionCounter {
+    $n = @($script:Active | Where-Object { -not $_.OneShot -and $script:State[$_.Id] -and -not $script:Applied[$_.Id] }).Count
+    $script:BtnApply.Content = if ($n -eq 1) { 'Apply 1 change' } else { "Apply $n changes" }
+    $script:BtnApply.IsEnabled = ($n -gt 0) -and (-not $script:Busy)
+}
+
+function New-RuleHeader {
+    param([string]$Text, [int]$Count = -1)
+    $g = New-Object System.Windows.Controls.Grid
+    $g.Margin = [System.Windows.Thickness]::new(0, 16, 0, 6)
+    foreach ($w in 'Auto', 'Auto', 'Auto', '*') {
+        $cd = New-Object System.Windows.Controls.ColumnDefinition
+        if ($w -eq '*') { $cd.Width = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star) } else { $cd.Width = [System.Windows.GridLength]::Auto }
+        [void]$g.ColumnDefinitions.Add($cd)
+    }
+    $ticks = New-Object System.Windows.Controls.Canvas
+    $ticks.Width = 14; $ticks.Height = 12
+    $ticks.Margin = [System.Windows.Thickness]::new(0, 0, 9, 0)
+    $ticks.VerticalAlignment = 'Center'
+    foreach ($pair in @(@(1, 4), @(6, 8), @(11, 4))) {
+        $r = New-Object System.Windows.Shapes.Rectangle
+        $r.Width = 1.5
+        $r.Height = $pair[1]
+        $r.Fill = Br $(if ($pair[1] -eq 8) { 'accent' } else { 'line2' })
+        [System.Windows.Controls.Canvas]::SetLeft($r, $pair[0])
+        [System.Windows.Controls.Canvas]::SetTop($r, (12 - $pair[1]) / 2)
+        [void]$ticks.Children.Add($r)
+    }
+    [System.Windows.Controls.Grid]::SetColumn($ticks, 0)
+    [void]$g.Children.Add($ticks)
+
+    $lab = New-Object System.Windows.Controls.TextBlock
+    $lab.Text = $Text
+    $lab.FontFamily = New-Object System.Windows.Media.FontFamily $script:FDisplay
+    $lab.FontSize = 15
+    $lab.FontWeight = 'SemiBold'
+    $lab.Foreground = Br 'ink'
+    $lab.VerticalAlignment = 'Bottom'
+    [System.Windows.Controls.Grid]::SetColumn($lab, 1)
+    [void]$g.Children.Add($lab)
+
+    if ($Count -ge 0) {
+        $cnt = New-Object System.Windows.Controls.TextBlock
+        $cnt.Text = "$Count"
+        $cnt.FontFamily = New-Object System.Windows.Media.FontFamily $script:FMono
+        $cnt.FontSize = 11
+        $cnt.Foreground = Br 'ink3'
+        $cnt.Margin = [System.Windows.Thickness]::new(8, 0, 0, 2)
+        $cnt.VerticalAlignment = 'Bottom'
+        [System.Windows.Controls.Grid]::SetColumn($cnt, 2)
+        [void]$g.Children.Add($cnt)
+    }
+
+    $line = New-Object System.Windows.Controls.Border
+    $line.Height = 1
+    $line.Background = Br 'line'
+    $line.Margin = [System.Windows.Thickness]::new(10, 0, 0, 4)
+    $line.VerticalAlignment = 'Bottom'
+    [System.Windows.Controls.Grid]::SetColumn($line, 3)
+    [void]$g.Children.Add($line)
+    return $g
+}
+
+function Show-AppDialog {
+    param([string]$Title, [string]$Body, [string]$OkText = 'Continue', [string]$CancelText = 'Cancel', [switch]$Info)
+    $window.FindName('DialogTitle').Text = $Title
+    $window.FindName('DialogBody').Text = $Body
+    $ok = $window.FindName('DialogOk')
+    $cancel = $window.FindName('DialogCancel')
+    $ok.Content = $OkText
+    $cancel.Content = $CancelText
+    $cancel.Visibility = if ($Info) { 'Collapsed' } else { 'Visible' }
+    if ($script:ModalOpen) { return $false }
+    $script:ModalOpen = $true
+    $script:DialogAnswer = $null
+    $frame = New-Object System.Windows.Threading.DispatcherFrame
+    $script:DialogFrame = $frame
+    try {
+        $window.FindName('Overlay').Visibility = 'Visible'
+        [void]$ok.Focus()
+        [System.Windows.Threading.Dispatcher]::PushFrame($frame)
+        return ($script:DialogAnswer -eq $true)
+    } finally {
+        $window.FindName('Overlay').Visibility = 'Collapsed'
+        $script:DialogFrame = $null
+        $script:ModalOpen = $false
+    }
+}
+
+function Show-Toast {
+    param([string]$Text, [string]$Kind = 'ok')
+    $bar = $window.FindName('ToastBar')
+    $window.FindName('ToastText').Text = $Text
+    $window.FindName('ToastDot').Fill = Br $Kind
+    $bar.Visibility = 'Visible'
+    if ($script:ToastTimer) { $script:ToastTimer.Stop() }
+    $script:ToastTimer = New-Object System.Windows.Threading.DispatcherTimer
+    $script:ToastTimer.Interval = [TimeSpan]::FromMilliseconds($(if ($script:ReduceMotion) { 5500 } else { 4200 }))
+    $script:ToastTimer.Add_Tick({ $script:ToastTimer.Stop(); $script:Window.FindName('ToastBar').Visibility = 'Collapsed' })
+    $script:ToastTimer.Start()
+}
+
+function Flash-Card {
+    param($Card)
+    if (-not $Card) { return }
+    $old = $Card.Background
+    $Card.Background = Br 'bg2'
+    $cardRef = $Card
+    $timer = New-Object System.Windows.Threading.DispatcherTimer
+    $timer.Interval = [TimeSpan]::FromMilliseconds(950)
+    $timer.Add_Tick({
+        param($s, $e)
+        $s.Stop()
+        $cardRef.Background = $old
+    }.GetNewClosure())
+    $timer.Start()
+}
+
+function Reset-DetectCache {
+    $script:DetectCache = @{}
+    $script:MpExclusions = @()
+    try { $script:MpExclusions = @((Get-MpPreference -ErrorAction Stop).ExclusionPath) } catch { }
+    $script:QosPolicies = @()
+    try { $script:QosPolicies = @(Get-NetQosPolicy -ErrorAction SilentlyContinue) } catch { }
+}
+
+function Get-AppliedState {
+    param($t)
+    if ($script:DetectCache.ContainsKey($t.Id)) { return [bool]$script:DetectCache[$t.Id] }
+    $v = $false
+    try { $v = [bool](& $t.Detect $t) } catch { Write-Log "Detect failed for $($t.Id): $($_.Exception.Message)" 'warn' }
+    $script:DetectCache[$t.Id] = $v
+    return $v
+}
+
+function New-Card {
+    param($t)
+
+    $applied = $false
+    if ($t.Detect) { $applied = Get-AppliedState $t }
+    $script:Applied[$t.Id] = $applied
+
+    $card = New-Object System.Windows.Controls.Border
+    $card.Background = [System.Windows.Media.Brushes]::Transparent
+    $card.BorderBrush = Br 'line'
+    $card.BorderThickness = [System.Windows.Thickness]::new(0, 0, 0, 1)
+    $card.Padding = [System.Windows.Thickness]::new(0, 10, 4, 10)
+    $card.Add_MouseEnter({ param($s, $e) if (-not $script:Busy) { $s.Background = Br 'bg2' } })
+    $card.Add_MouseLeave({ param($s, $e) $s.Background = [System.Windows.Media.Brushes]::Transparent })
+    $script:CardIndex[$t.Id] = $card
+
+    $grid = New-Object System.Windows.Controls.Grid
+    foreach ($w in 4, 26, '*') {
+        $cd = New-Object System.Windows.Controls.ColumnDefinition
+        if ($w -eq '*') { $cd.Width = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star) }
+        else { $cd.Width = [System.Windows.GridLength]::new([double]$w) }
+        [void]$grid.ColumnDefinitions.Add($cd)
+    }
+
+    $mark = New-Object System.Windows.Controls.Border
+    $mark.Width = 2
+    $mark.Background = Br 'accent'
+    $mark.Opacity = 0.9
+    $mark.Margin = [System.Windows.Thickness]::new(0, 2, 0, 2)
+    $mark.Visibility = if ($applied) { 'Visible' } else { 'Collapsed' }
+    [System.Windows.Controls.Grid]::SetColumn($mark, 0)
+    [void]$grid.Children.Add($mark)
+
+    $body = New-Object System.Windows.Controls.StackPanel
+    [System.Windows.Controls.Grid]::SetColumn($body, 2)
+
+    $head = New-Object System.Windows.Controls.WrapPanel
+    $title = New-Object System.Windows.Controls.TextBlock
+    $title.Text = $t.Name
+    $title.FontSize = 14.5
+    $title.FontWeight = 'SemiBold'
+    $title.Foreground = Br 'ink'
+    $title.Margin = [System.Windows.Thickness]::new(0, 0, 9, 2)
+    [void]$head.Children.Add($title)
+
+    if ($t.Exp) { $head.Children.Add((New-Tag 'Experimental' 'warn' 'bg3')) }
+    if ($t.Risk -eq 'Medium') { $head.Children.Add((New-Tag 'Medium risk' 'warn' 'bg3')) }
+    if ($t.Risk -eq 'High') { $head.Children.Add((New-Tag 'High risk' 'danger' 'bg3')) }
+    if ($t.OneShot) { $head.Children.Add((New-Tag 'Action' 'ink3' 'bg3')) }
+    if ($applied) {
+        $tag = New-Tag 'Active' 'accentInk' 'accent'
+        $tag.ToolTip = 'This change is on now. Undo returns the Windows default.'
+        $head.Children.Add($tag)
+    }
+    [void]$body.Children.Add($head)
+
+    $desc = New-Object System.Windows.Controls.TextBlock
+    $desc.Text = $t.Desc
+    $desc.FontSize = 13
+    $desc.Foreground = Br 'ink3'
+    $desc.TextWrapping = 'Wrap'
+    $desc.Margin = [System.Windows.Thickness]::new(0, 3, 0, 0)
+    [void]$body.Children.Add($desc)
+
+    if ($t.Note) {
+        $note = New-Object System.Windows.Controls.TextBlock
+        $note.Text = 'Note: ' + $t.Note
+        $note.FontSize = 13
+        $note.Foreground = Br 'warn'
+        $note.TextWrapping = 'Wrap'
+        $note.Margin = [System.Windows.Thickness]::new(0, 4, 0, 0)
+        [void]$body.Children.Add($note)
+    }
+
+    if ($t.OneShot) {
+        $runBtn = New-Object System.Windows.Controls.Button
+        $runBtn.Content = 'Run now'
+        $runBtn.Style = $window.FindResource('Flat')
+        $runBtn.HorizontalAlignment = 'Left'
+        $runBtn.Padding = [System.Windows.Thickness]::new(12, 5, 12, 5)
+        $runBtn.FontSize = 12.5
+        $runBtn.Margin = [System.Windows.Thickness]::new(0, 9, 0, 0)
+        $runBtn.Tag = $t
+        $runBtn.Add_Click({
+            param($s, $e)
+            $tweak = $s.Tag
+            if ($script:Busy) { return }
+            $script:Busy = $true
+            $script:Bar.Value = 40
+            $script:Status.Text = "Running: $($tweak.Name)"
+            Write-Log "RUN  $($tweak.Name)"
+            try {
+                & $tweak.Apply $tweak 2>&1 | ForEach-Object { Write-Log "  $_" }
+                Write-Log "Done: $($tweak.Name)"
+                Show-Toast "Done: $($tweak.Name)"
+            } catch {
+                Write-Log "ERROR in $($tweak.Name): $($_.Exception.Message)" 'error'
+                Show-Toast "Did not finish: $($tweak.Name)" 'danger'
+            }
+            $script:Bar.Value = 0
+            $script:Status.Text = 'Ready.'
+            $script:Busy = $false
+        })
+        [void]$body.Children.Add($runBtn)
+    } else {
+        $cb = New-Object System.Windows.Controls.CheckBox
+        $cb.Style = $window.FindResource('TweakCheck')
+        $cb.Tag = $t
+        $cb.VerticalAlignment = 'Top'
+        $cb.Margin = [System.Windows.Thickness]::new(0, -3, 0, 0)
+        if ($applied) { $cb.IsChecked = $true; $cb.IsEnabled = $false }
+        elseif ($script:State[$t.Id]) { $cb.IsChecked = $true }
+        $cb.Add_Checked({
+            param($s, $e)
+            $script:State[$s.Tag.Id] = $true
+            Update-SelectionCounter
+        })
+        $cb.Add_Unchecked({
+            param($s, $e)
+            $script:State[$s.Tag.Id] = $false
+            Update-SelectionCounter
+        })
+        [System.Windows.Controls.Grid]::SetColumn($cb, 1)
+        [void]$grid.Children.Add($cb)
+    }
+
+    [System.Windows.Controls.Grid]::SetColumn($body, 2)
+    [void]$grid.Children.Add($body)
+    $card.Child = $grid
+    return $card
+}
+
+function Get-ColorBrush {
+    param([string]$Color)
+    if (-not $Color) { return Br 'ink' }
+    if ($Color -like '#*') {
+        try {
+            $b = New-Object System.Windows.Media.SolidColorBrush ([System.Windows.Media.ColorConverter]::ConvertFromString($Color))
+            return $b
+        } catch { return Br 'ink' }
+    }
+    return (Br $Color)
+}
+
+function Add-ResultRow {
+    param($Panel, [string]$A, [string]$B, [string]$C, [string]$D, [string]$E, [string]$F, [string]$Color = 'ink', [switch]$Header)
+    $g = New-Object System.Windows.Controls.Grid
+    $g.Margin = [System.Windows.Thickness]::new(0, 0, 0, 0)
+    foreach ($w in 154, 84, 80, 80, 84, 78) {
+        $cd = New-Object System.Windows.Controls.ColumnDefinition
+        $cd.Width = [System.Windows.GridLength]::new([double]$w)
+        [void]$g.ColumnDefinitions.Add($cd)
+    }
+    $vals = @($A, $B, $C, $D, $E, $F)
+    for ($i = 0; $i -lt 6; $i++) {
+        $tb = New-Object System.Windows.Controls.TextBlock
+        $tb.Text = $vals[$i]
+        $tb.FontFamily = New-Object System.Windows.Media.FontFamily $script:FMono
+        $tb.FontSize = if ($Header) { 10.5 } else { 12 }
+        if ($Header) { $tb.Foreground = Br 'ink3' }
+        elseif ($i -eq 0) { $tb.Foreground = Br 'ink' }
+        else { $tb.Foreground = Get-ColorBrush $Color }
+        $tb.Margin = [System.Windows.Thickness]::new(0, 4, 0, 4)
+        $tb.TextTrimming = 'CharacterEllipsis'
+        [System.Windows.Controls.Grid]::SetColumn($tb, $i)
+        [void]$g.Children.Add($tb)
+    }
+    [void]$Panel.Children.Add($g)
+}
+
+function New-PingPanel {
+    $card = New-Object System.Windows.Controls.Border
+    $card.Style = $window.FindResource('Card')
+    $card.Margin = [System.Windows.Thickness]::new(0, 0, 0, 14)
+    $sp = New-Object System.Windows.Controls.StackPanel
+
+    $h = New-Object System.Windows.Controls.TextBlock
+    $h.Text = 'Ping lab'
+    $h.FontFamily = New-Object System.Windows.Media.FontFamily $script:FDisplay
+    $h.FontSize = 16
+    $h.FontWeight = 'SemiBold'
+    $h.Foreground = Br 'ink'
+    [void]$sp.Children.Add($h)
+
+    $d = New-Object System.Windows.Controls.TextBlock
+    $d.Text = 'Ten pings to six targets. Jitter is the average gap between pings, so lower is smoother. No test has run yet in this session.'
+    $d.FontSize = 13
+    $d.Foreground = Br 'ink3'
+    $d.TextWrapping = 'Wrap'
+    $d.Margin = [System.Windows.Thickness]::new(0, 4, 0, 0)
+    [void]$sp.Children.Add($d)
+
+    $hero = New-Object System.Windows.Controls.Grid
+    $hero.Margin = [System.Windows.Thickness]::new(0, 14, 0, 2)
+    $hc0 = New-Object System.Windows.Controls.ColumnDefinition
+    $hc1 = New-Object System.Windows.Controls.ColumnDefinition
+    $hc1.Width = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star)
+    [void]$hero.ColumnDefinitions.Add($hc0)
+    [void]$hero.ColumnDefinitions.Add($hc1)
+
+    $hnum = New-Object System.Windows.Controls.StackPanel
+    $cap = New-Object System.Windows.Controls.TextBlock
+    $cap.Text = 'Best average'
+    $cap.FontSize = 12
+    $cap.Foreground = Br 'ink3'
+    [void]$hnum.Children.Add($cap)
+    $line = New-Object System.Windows.Controls.StackPanel
+    $line.Orientation = 'Horizontal'
+    $big = New-Object System.Windows.Controls.TextBlock
+    $big.Text = '--'
+    $big.FontFamily = New-Object System.Windows.Media.FontFamily $script:FMono
+    $big.FontSize = 38
+    $big.Foreground = Br 'ink'
+    [void]$line.Children.Add($big)
+    $unit = New-Object System.Windows.Controls.TextBlock
+    $unit.Text = 'ms'
+    $unit.FontSize = 12
+    $unit.Foreground = Br 'ink3'
+    $unit.VerticalAlignment = 'Bottom'
+    $unit.Margin = [System.Windows.Thickness]::new(5, 0, 0, 7)
+    [void]$line.Children.Add($unit)
+    [void]$hnum.Children.Add($line)
+    [void]$hero.Children.Add($hnum)
+    $script:PingBig = $big
+
+    $meta = New-Object System.Windows.Controls.TextBlock
+    $meta.Text = 'Run the test to fill this in.'
+    $meta.FontSize = 12.5
+    $meta.Foreground = Br 'ink3'
+    $meta.TextWrapping = 'Wrap'
+    $meta.VerticalAlignment = 'Bottom'
+    $meta.HorizontalAlignment = 'Right'
+    $meta.TextAlignment = 'Right'
+    $meta.Margin = [System.Windows.Thickness]::new(20, 0, 0, 6)
+    [System.Windows.Controls.Grid]::SetColumn($meta, 1)
+    [void]$hero.Children.Add($meta)
+    $script:PingMeta = $meta
+    [void]$sp.Children.Add($hero)
+
+    $btn = New-Object System.Windows.Controls.Button
+    $btn.Content = 'Run ping test'
+    $btn.Style = $window.FindResource('Primary')
+    $btn.HorizontalAlignment = 'Left'
+    $btn.Margin = [System.Windows.Thickness]::new(0, 10, 0, 4)
+    $btn.Add_Click({
+        if ($script:Busy) { return }
+        $script:Busy = $true
+        $btn.IsEnabled = $false
+        try { Invoke-LatencyTest } catch { Write-Log "Ping test failed: $($_.Exception.Message)" 'error' }
+        $btn.IsEnabled = $true
+        $script:Busy = $false
+        $script:Status.Text = 'Ready.'
+    })
+    [void]$sp.Children.Add($btn)
+
+    $script:PingResults = New-Object System.Windows.Controls.StackPanel
+    $script:PingResults.Margin = [System.Windows.Thickness]::new(0, 8, 0, 0)
+    [void]$sp.Children.Add($script:PingResults)
+    Add-ResultRow -Panel $script:PingResults -A 'target' -B 'avg' -C 'min' -D 'max' -E 'jitter' -F 'loss' -Header
+
+    $sep = New-Object System.Windows.Controls.Border
+    $sep.Height = 1
+    $sep.Background = Br 'line'
+    $sep.Margin = [System.Windows.Thickness]::new(0, 18, 0, 14)
+    [void]$sp.Children.Add($sep)
+
+    $h2 = New-Object System.Windows.Controls.TextBlock
+    $h2.Text = 'DNS speed'
+    $h2.FontFamily = New-Object System.Windows.Media.FontFamily $script:FDisplay
+    $h2.FontSize = 14
+    $h2.FontWeight = 'SemiBold'
+    $h2.Foreground = Br 'ink'
+    [void]$sp.Children.Add($h2)
+
+    $row = New-Object System.Windows.Controls.StackPanel
+    $row.Orientation = 'Horizontal'
+    $row.Margin = [System.Windows.Thickness]::new(0, 9, 0, 4)
+
+    $btn2 = New-Object System.Windows.Controls.Button
+    $btn2.Content = 'Time four resolvers'
+    $btn2.Style = $window.FindResource('Flat')
+    $btn2.Margin = [System.Windows.Thickness]::new(0, 0, 8, 0)
+    $btn2.Add_Click({
+        if ($script:Busy) { return }
+        $script:Busy = $true
+        $btn2.IsEnabled = $false
+        try { Invoke-DnsBench } catch { Write-Log "DNS test failed: $($_.Exception.Message)" 'error' }
+        $btn2.IsEnabled = $true
+        $script:Busy = $false
+        $script:Status.Text = 'Ready.'
+    })
+    [void]$row.Children.Add($btn2)
+
+    $btnUse = New-Object System.Windows.Controls.Button
+    $btnUse.Content = 'Use fastest'
+    $btnUse.Style = $window.FindResource('Flat')
+    $btnUse.IsEnabled = $false
+    $btnUse.Add_Click({
+        if (-not $script:FastestDns) { return }
+        if ($script:Busy) { return }
+        $script:Busy = $true
+        $script:Status.Text = "Setting DNS to $($script:FastestDns.Name)"
+        try {
+            Set-DnsPreset -Primary $script:FastestDns.Primary -Secondary $script:FastestDns.Secondary
+            Write-Log "DNS set to $($script:FastestDns.Name) ($($script:FastestDns.Primary)) on all connected adapters."
+            $script:Status.Text = 'DNS updated.'
+            Show-Toast "DNS set to $($script:FastestDns.Name)."
+        } catch {
+            Write-Log "DNS change failed: $($_.Exception.Message)" 'error'
+            Show-Toast 'DNS was not changed.' 'danger'
+        }
+        $script:Busy = $false
+    })
+    $script:BtnUseDns = $btnUse
+    [void]$row.Children.Add($btnUse)
+    [void]$sp.Children.Add($row)
+
+    $prow = New-Object System.Windows.Controls.StackPanel
+    $prow.Orientation = 'Horizontal'
+    $prow.Margin = [System.Windows.Thickness]::new(0, 8, 0, 0)
+    $plabel = New-Object System.Windows.Controls.TextBlock
+    $plabel.Text = 'Set DNS'
+    $plabel.FontSize = 12
+    $plabel.Foreground = Br 'ink3'
+    $plabel.VerticalAlignment = 'Center'
+    $plabel.Margin = [System.Windows.Thickness]::new(0, 0, 10, 0)
+    [void]$prow.Children.Add($plabel)
+    foreach ($preset in @(
+        @{ Name = 'Cloudflare'; P = '1.1.1.1'; S = '1.0.0.1'; P6 = '2606:4700:4700::1111'; S6 = '2606:4700:4700::1001' },
+        @{ Name = 'Google'; P = '8.8.8.8'; S = '8.8.4.4'; P6 = '2001:4860:4860::8888'; S6 = '2001:4860:4860::8844' },
+        @{ Name = 'Quad9'; P = '9.9.9.9'; S = '149.112.112.112'; P6 = '2620:fe::fe'; S6 = '2620:fe::9' },
+        @{ Name = 'OpenDNS'; P = '208.67.222.222'; S = '208.67.220.220'; P6 = '2620:119:35::35'; S6 = '2620:119:53::53' }
+    )) {
+        $pb = New-Object System.Windows.Controls.Button
+        $pb.Content = $preset.Name
+        $pb.Style = $window.FindResource('Flat')
+        $pb.Margin = [System.Windows.Thickness]::new(0, 0, 6, 0)
+        $pb.Padding = [System.Windows.Thickness]::new(9, 4, 9, 4)
+        $pb.FontSize = 12.5
+        $pb.ToolTip = "$($preset.P) and $($preset.S), IPv4 and IPv6"
+        $pb.Add_Click({
+            if ($script:Busy) { return }
+            try {
+                Set-DnsPreset -Primary $preset.P -Secondary $preset.S -Primary6 $preset.P6 -Secondary6 $preset.S6
+                Write-Log "DNS set to $($preset.Name) ($($preset.P), $($preset.S), IPv4 and IPv6) on all connected adapters."
+                $script:Status.Text = "DNS set to $($preset.Name)."
+                Show-Toast "DNS set to $($preset.Name)."
+                if ($script:ConnBox) { $script:ConnBox.Text = "DNS set to $($preset.Name).`r`nIPv4: $($preset.P), $($preset.S)`r`nIPv6: $($preset.P6), $($preset.S6)" }
+            } catch {
+                Write-Log "DNS change failed: $($_.Exception.Message)" 'error'
+                Show-Toast 'DNS was not changed.' 'danger'
+            }
+        }.GetNewClosure())
+        [void]$prow.Children.Add($pb)
+    }
+    $pbAuto = New-Object System.Windows.Controls.Button
+    $pbAuto.Content = 'Automatic'
+    $pbAuto.Style = $window.FindResource('Flat')
+    $pbAuto.Padding = [System.Windows.Thickness]::new(9, 4, 9, 4)
+    $pbAuto.FontSize = 12.5
+    $pbAuto.ToolTip = 'Use the DNS servers that DHCP hands out.'
+    $pbAuto.Add_Click({
+        if ($script:Busy) { return }
+        try {
+            $adapters = @(Get-NetAdapter -Physical -ErrorAction Stop | Where-Object { $_.Status -eq 'Up' })
+            foreach ($a in $adapters) { Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ResetServerAddresses -ErrorAction Stop }
+            Clear-DnsClientCache
+            Write-Log 'DNS set back to automatic on all connected adapters.'
+            $script:Status.Text = 'DNS set to automatic.'
+            Show-Toast 'DNS follows DHCP again.'
+        } catch {
+            Write-Log "DNS reset failed: $($_.Exception.Message)" 'error'
+            Show-Toast 'DNS was not changed.' 'danger'
+        }
+    })
+    [void]$prow.Children.Add($pbAuto)
+    [void]$sp.Children.Add($prow)
+
+    $script:DnsResults = New-Object System.Windows.Controls.StackPanel
+    $script:DnsResults.Margin = [System.Windows.Thickness]::new(0, 10, 0, 0)
+    [void]$sp.Children.Add($script:DnsResults)
+    Add-ResultRow -Panel $script:DnsResults -A 'resolver' -B 'server' -C 'query' -D '' -E '' -F '' -Header
+
+    $sep2 = New-Object System.Windows.Controls.Border
+    $sep2.Height = 1
+    $sep2.Background = Br 'line'
+    $sep2.Margin = [System.Windows.Thickness]::new(0, 18, 0, 14)
+    [void]$sp.Children.Add($sep2)
+
+    $h3 = New-Object System.Windows.Controls.TextBlock
+    $h3.Text = 'Connection'
+    $h3.FontFamily = New-Object System.Windows.Media.FontFamily $script:FDisplay
+    $h3.FontSize = 14
+    $h3.FontWeight = 'SemiBold'
+    $h3.Foreground = Br 'ink'
+    [void]$sp.Children.Add($h3)
+
+    $crow = New-Object System.Windows.Controls.StackPanel
+    $crow.Orientation = 'Horizontal'
+    $crow.Margin = [System.Windows.Thickness]::new(0, 9, 0, 4)
+
+    $b1 = New-Object System.Windows.Controls.Button
+    $b1.Content = 'Read adapter'
+    $b1.Style = $window.FindResource('Flat')
+    $b1.Margin = [System.Windows.Thickness]::new(0, 0, 8, 0)
+    $b1.Add_Click({ try { Show-Connection } catch { Write-Log ('Adapter read failed: ' + $_.Exception.Message) 'error' } })
+    [void]$crow.Children.Add($b1)
+
+    $b2 = New-Object System.Windows.Controls.Button
+    $b2.Content = 'Check MTU'
+    $b2.Style = $window.FindResource('Flat')
+    $b2.Margin = [System.Windows.Thickness]::new(0, 0, 8, 0)
+    $b2.Add_Click({ if ($script:Busy) { return }; $script:Busy = $true; try { Test-Mtu } catch { Write-Log ('MTU test failed: ' + $_.Exception.Message) 'error' }; $script:Busy = $false })
+    [void]$crow.Children.Add($b2)
+
+    $b4 = New-Object System.Windows.Controls.Button
+    $b4.Content = 'Apply MTU'
+    $b4.Style = $window.FindResource('Flat')
+    $b4.IsEnabled = $false
+    $b4.Margin = [System.Windows.Thickness]::new(0, 0, 8, 0)
+    $script:BtnApplyMtu = $b4
+    $script:LastMtu = 0
+    $b4.Add_Click({
+        if (-not $script:LastMtu) { return }
+        try {
+            $ad = @(Get-NetAdapter -Physical -ErrorAction Stop | Where-Object { $_.Status -eq 'Up' }) | Select-Object -First 1
+            if (-not $ad) { throw 'No connected adapter.' }
+            & netsh interface ipv4 set subinterface "$($ad.InterfaceAlias)" mtu=$($script:LastMtu) store=persistent 2>&1 | Out-Null
+            Write-Log ("MTU set to {0} on {1}." -f $script:LastMtu, $ad.InterfaceAlias)
+            if ($script:ConnBox) { $script:ConnBox.Text = "MTU set to $($script:LastMtu) on $($ad.InterfaceAlias). A reboot makes it certain." }
+            Show-Toast "MTU set to $($script:LastMtu)."
+        } catch {
+            Write-Log ('MTU change failed: ' + $_.Exception.Message) 'error'
+            Show-Toast 'MTU was not changed.' 'danger'
+        }
+    })
+    [void]$crow.Children.Add($b4)
+
+    $b3 = New-Object System.Windows.Controls.Button
+    $b3.Content = 'Trace route'
+    $b3.Style = $window.FindResource('Flat')
+    $b3.Add_Click({ if ($script:Busy) { return }; $script:Busy = $true; try { Trace-Route } catch { Write-Log ('Trace failed: ' + $_.Exception.Message) 'error' }; $script:Busy = $false })
+    [void]$crow.Children.Add($b3)
+    [void]$sp.Children.Add($crow)
+
+    $script:ConnBox = New-Object System.Windows.Controls.TextBox
+    $script:ConnBox.Background = Br 'bg0'
+    $script:ConnBox.Foreground = Br 'ink2'
+    $script:ConnBox.BorderBrush = Br 'line'
+    $script:ConnBox.BorderThickness = [System.Windows.Thickness]::new(1)
+    $script:ConnBox.CaretBrush = Br 'accent'
+    $script:ConnBox.Padding = [System.Windows.Thickness]::new(9, 7, 9, 7)
+    $script:ConnBox.FontFamily = New-Object System.Windows.Media.FontFamily $script:FMono
+    $script:ConnBox.FontSize = 11.5
+    $script:ConnBox.Height = 116
+    $script:ConnBox.IsReadOnly = $true
+    $script:ConnBox.Text = 'Read the adapter to see link speed, IP, gateway and DNS. Check MTU finds the largest packet your line passes whole.'
+    $script:ConnBox.TextWrapping = 'Wrap'
+    $script:ConnBox.VerticalScrollBarVisibility = 'Auto'
+    $script:ConnBox.Margin = [System.Windows.Thickness]::new(0, 8, 0, 0)
+    [void]$sp.Children.Add($script:ConnBox)
+
+    $card.Child = $sp
+    return $card
+}
+
+function Show-List {
+    $script:ListPanel.Children.Clear()
+    $script:CardIndex = @{}
+    if ($script:Filter -eq 'Games') { Show-Games; return }
+
+    if ($script:Search) {
+        $needle = $script:Search.ToLower()
+        $pool = if ($script:Filter -eq 'All') { $script:Tweaks } else { @($script:Tweaks | Where-Object { $_.Cat -eq $script:Filter }) }
+        $hits = @($pool | Where-Object { $_.Name.ToLower().Contains($needle) -or $_.Desc.ToLower().Contains($needle) })
+        if ($hits.Count -eq 0) {
+            $empty = New-Object System.Windows.Controls.Border
+            $empty.Style = $window.FindResource('Card')
+            $empty.Padding = [System.Windows.Thickness]::new(22, 20, 22, 20)
+            $empty.Margin = [System.Windows.Thickness]::new(0, 10, 0, 0)
+            $es = New-Object System.Windows.Controls.StackPanel
+            $e1 = New-Object System.Windows.Controls.TextBlock
+            $e1.Text = ('Nothing matches "{0}".' -f $script:Search)
+            $e1.FontFamily = New-Object System.Windows.Media.FontFamily $script:FDisplay
+            $e1.FontSize = 16
+            $e1.FontWeight = 'SemiBold'
+            $e1.Foreground = Br 'ink'
+            $e2 = New-Object System.Windows.Controls.TextBlock
+            $e2.Text = 'Try a shorter word, a setting name such as "telemetry", or clear the search to see all ' + $script:Tweaks.Count + ' changes.'
+            $e2.FontSize = 13
+            $e2.Foreground = Br 'ink3'
+            $e2.TextWrapping = 'Wrap'
+            $e2.Margin = [System.Windows.Thickness]::new(0, 6, 0, 0)
+            $e3 = New-Object System.Windows.Controls.Button
+            $e3.Content = 'Clear search'
+            $e3.Style = $window.FindResource('Flat')
+            $e3.HorizontalAlignment = 'Left'
+            $e3.Margin = [System.Windows.Thickness]::new(0, 14, 0, 0)
+            $e3.Add_Click({ $script:SearchBox.Text = ''; $script:Status.Text = 'Search cleared.' })
+            [void]$es.Children.Add($e1)
+            [void]$es.Children.Add($e2)
+            [void]$es.Children.Add($e3)
+            $empty.Child = $es
+            [void]$script:ListPanel.Children.Add($empty)
+            Update-SelectionCounter
+            return
+        }
+        [void]$script:ListPanel.Children.Add((New-RuleHeader ('Matches for "{0}"' -f $script:Search) $hits.Count))
+        foreach ($t in $hits) {
+            $cardObj = @(New-Card $t)
+            if ($cardObj.Count -eq 0) { Write-Log "Card build returned nothing for $($t.Id)" 'warn'; continue }
+            [void]$script:ListPanel.Children.Add($cardObj[-1])
+        }
+        Update-SelectionCounter
+        return
+    }
+
+    if ($script:Filter -eq 'All') {
+        $intro = New-Object System.Windows.Controls.TextBlock
+        $intro.Text = 'Every Windows change this app can make, grouped by what it touches. The Games tab holds one page per installed game.'
+        $intro.FontSize = 13
+        $intro.Foreground = Br 'ink3'
+        $intro.TextWrapping = 'Wrap'
+        $intro.Margin = [System.Windows.Thickness]::new(0, 4, 0, 2)
+        [void]$script:ListPanel.Children.Add($intro)
+    }
+    $cats = if ($script:Filter -eq 'All') { @('System', 'Privacy', 'Network', 'Ping', 'Visual', 'Registry', 'Maintenance') } else { @($script:Filter) }
+
+    foreach ($cat in $cats) {
+        if ($cat -eq 'Ping') {
+            [void]$script:ListPanel.Children.Add((New-PingPanel))
+            continue
+        }
+
+        $items = @($script:Tweaks | Where-Object { $_.Cat -eq $cat })
+        if ($items.Count -eq 0) { continue }
+
+        [void]$script:ListPanel.Children.Add((New-RuleHeader $cat $items.Count))
+
+        foreach ($t in $items) {
+            $cardObj = @(New-Card $t)
+            if ($cardObj.Count -eq 0) { Write-Log "Card build returned nothing for $($t.Id)" 'warn'; continue }
+            [void]$script:ListPanel.Children.Add($cardObj[-1])
+        }
+    }
+    Update-SelectionCounter
+    $window.Dispatcher.BeginInvoke([Action]{ $script:Scroll.ScrollToTop() }, [System.Windows.Threading.DispatcherPriority]::ContextIdle) | Out-Null
+}
+
+function Set-Nav {
+    param([string]$Tag)
+    $script:Filter = $Tag
+    foreach ($n in 'NavAll', 'NavSystem', 'NavPrivacy', 'NavNetwork', 'NavGames', 'NavPing', 'NavVisual', 'NavRegistry', 'NavMaintenance') {
+        $b = $window.FindName($n)
+        if ($b.Tag -eq $Tag) {
+            $b.Background = Br 'bg2'
+            $b.BorderBrush = Br 'accent'
+            $b.Foreground = Br 'ink'
+        } else {
+            $b.Background = [System.Windows.Media.Brushes]::Transparent
+            $b.BorderBrush = [System.Windows.Media.Brushes]::Transparent
+            $b.Foreground = Br 'ink2'
+        }
+    }
+    Show-List
+    $window.Dispatcher.BeginInvoke([Action]{ $script:Scroll.ScrollToTop() }, [System.Windows.Threading.DispatcherPriority]::Background) | Out-Null
+    Save-Settings
+}
+
+# ---------------------------------------------------------------- apply / undo
+
+function Invoke-Apply {
+    if ($script:Busy) { return }
+    $items = @($script:Active | Where-Object { -not $_.OneShot -and $script:State[$_.Id] -and -not $script:Applied[$_.Id] })
+    if ($items.Count -eq 0) { Write-Log 'Nothing new is selected.'; return }
+
+    $title = if ($items.Count -eq 1) { 'Apply 1 change?' } else { "Apply $($items.Count) changes?" }
+    $okText = if ($items.Count -eq 1) { 'Apply 1' } else { "Apply $($items.Count)" }
+    $ok = Show-AppDialog -Title $title -Body 'The ticked changes are applied now. A few of them restart a service or need a restart. Undo puts the Windows defaults back.' -OkText $okText
+    if (-not $ok) { return }
+
+    $script:Busy = $true
+    $script:BtnApply.IsEnabled = $false
+
+    if ($window.FindName('RestoreChk').IsChecked) {
+        $script:Status.Text = 'Making a restore point...'
+        DoEvents
+        try {
+            Enable-ComputerRestore -Drive "$env:SystemDrive\" -ErrorAction Stop
+            Checkpoint-Computer -Description 'Jordans before a batch' -RestorePointType 'MODIFY_SETTINGS' -ErrorAction Stop
+            Write-Log 'Restore point created.'
+        } catch {
+            Write-Log ('Restore point skipped: ' + $_.Exception.Message) 'warn'
+        }
+    }
+
+    $i = 0
+    foreach ($t in $items) {
+        $i++
+        $script:Bar.Value = [math]::Round(100 * $i / $items.Count)
+        $script:Status.Text = "Applying $i of $($items.Count): $($t.Name)"
+        DoEvents
+        Write-Log "APPLY  $($t.Name)"
+        try {
+            & $t.Apply $t 2>&1 | ForEach-Object { Write-Log "  $_" }
+            $script:State[$t.Id] = $false
+            Write-Log "OK     $($t.Name)"
+        } catch {
+            Write-Log "ERROR  $($t.Name): $($_.Exception.Message)" 'error'
+        }
+    }
+    $script:Bar.Value = 0
+    $script:Status.Text = "Applied $($items.Count) change(s)."
+    $script:Busy = $false
+    Reset-DetectCache
+    Show-List
+    Show-Toast ("Applied {0} change(s)." -f $items.Count)
+}
+
+function Invoke-Undo {
+    if ($script:Busy) { return }
+    $items = @($script:Active | Where-Object { -not $_.OneShot -and $script:Applied[$_.Id] -and $_.Undo })
+    if ($items.Count -eq 0) { Write-Log 'No applied change can be undone right now.'; return }
+
+    $ok = Show-AppDialog -Title ("Undo {0} change(s)?" -f $items.Count) -Body 'This puts the Windows defaults back for the changes marked Active. Values you set before this app are not restored.' -OkText ("Undo {0}" -f $items.Count) -CancelText 'Keep them'
+    if (-not $ok) { return }
+
+    $script:Busy = $true
+    $script:BtnUndo.IsEnabled = $false
+    $i = 0
+    foreach ($t in $items) {
+        $i++
+        $script:Bar.Value = [math]::Round(100 * $i / $items.Count)
+        $script:Status.Text = "Undoing $i of $($items.Count): $($t.Name)"
+        DoEvents
+        Write-Log "UNDO   $($t.Name)"
+        try {
+            & $t.Undo $t 2>&1 | ForEach-Object { Write-Log "  $_" }
+            Write-Log "OK     $($t.Name) restored"
+        } catch {
+            Write-Log "ERROR  undo $($t.Name): $($_.Exception.Message)" 'error'
+        }
+    }
+    $script:Bar.Value = 0
+    $script:Status.Text = 'Undo finished.'
+    $script:Busy = $false
+    Reset-DetectCache
+    Show-List
+    Show-Toast ("Undid {0} change(s)." -f $items.Count)
+}
+
+# ---------------------------------------------------------------- ping + dns
+
+function Invoke-LatencyTest {
+    $targets = @('1.1.1.1', '8.8.8.8', '9.9.9.9', '208.67.222.222', 'www.google.com', 'steamcommunity.com')
+    $rounds = 10
+    $samples = @{}
+    foreach ($t in $targets) { $samples[$t] = New-Object System.Collections.ArrayList }
+    $pinger = New-Object System.Net.NetworkInformation.Ping
+
+    $script:PingResults.Children.Clear()
+    Add-ResultRow -Panel $script:PingResults -A 'TARGET' -B 'AVG' -C 'MIN' -D 'MAX' -E 'JITTER' -F 'LOSS' -Color '#5B6472' -Header
+    Write-Log "Ping test started: $rounds rounds to $($targets.Count) targets."
+
+    for ($r = 1; $r -le $rounds; $r++) {
+        $script:Status.Text = "Pinging... round $r of $rounds"
+        Write-Log ("  round {0}/{1}" -f $r, $rounds)
+        $jobs = @()
+        foreach ($t in $targets) {
+            try { $jobs += [pscustomobject]@{ Host = $t; Task = $pinger.SendPingAsync($t, 1000) } }
+            catch { [void]$samples[$t].Add(-1) }
+        }
+        foreach ($j in $jobs) {
+            $ms = -1
+            try {
+                if ($j.Task.Wait(1500)) {
+                    $reply = $j.Task.Result
+                    if ($reply.Status -eq 'Success') { $ms = $reply.RoundtripTime }
+                }
+            } catch { }
+            [void]$samples[$j.Host].Add($ms)
+        }
+        DoEvents
+        Start-Sleep -Milliseconds 120
+        DoEvents
+    }
+
+    $script:PingResults.Children.Clear()
+    Add-ResultRow -Panel $script:PingResults -A 'TARGET' -B 'AVG' -C 'MIN' -D 'MAX' -E 'JITTER' -F 'LOSS' -Color '#5B6472' -Header
+
+    $bestAvg = $null
+    $bestName = ''
+    foreach ($t in $targets) {
+        $ok = @($samples[$t] | Where-Object { $_ -ge 0 })
+        $loss = [math]::Round(100 * ($rounds - $ok.Count) / $rounds, 1)
+        if ($ok.Count -eq 0) {
+            Add-ResultRow -Panel $script:PingResults -A $t -B '-' -C '-' -D '-' -E '-' -F "$loss%" -Color '#F98A8A'
+            continue
+        }
+        $avg = [math]::Round(($ok | Measure-Object -Average).Average, 1)
+        $min = ($ok | Measure-Object -Minimum).Minimum
+        $max = ($ok | Measure-Object -Maximum).Maximum
+        $jitter = 0
+        if ($ok.Count -gt 1) {
+            $diffs = @()
+            for ($i = 1; $i -lt $ok.Count; $i++) { $diffs += [math]::Abs($ok[$i] - $ok[$i - 1]) }
+            $jitter = [math]::Round(($diffs | Measure-Object -Average).Average, 1)
+        }
+        $color = if ($avg -lt 40 -and $loss -eq 0) { '#6EE7A0' } elseif ($avg -lt 100) { '#F0C060' } else { '#F98A8A' }
+        Add-ResultRow -Panel $script:PingResults -A $t -B "$avg ms" -C "$min ms" -D "$max ms" -E "$jitter ms" -F "$loss%" -Color $color
+        Add-SparkRow -Panel $script:PingResults -Samples $samples[$t]
+        if ($null -eq $bestAvg -or $avg -lt $bestAvg) { $bestAvg = $avg; $bestName = $t }
+        Write-Log ("  {0}: avg {1} ms, jitter {2} ms, loss {3}%" -f $t, $avg, $jitter, $loss)
+    }
+
+    if ($script:PingBig) {
+        if ($null -ne $bestAvg) {
+            $script:PingBig.Text = "$bestAvg"
+            $script:PingMeta.Text = "$bestName   |   $rounds pings   |   $(Get-Date -Format 'HH:mm')"
+        } else {
+            $script:PingBig.Text = '--'
+            $script:PingMeta.Text = 'Every target was unreachable. Check the adapter.'
+        }
+    }
+
+    $grade = New-Object System.Windows.Controls.TextBlock
+    $grade.FontSize = 12.5
+    $grade.Foreground = Br 'ink3'
+    $grade.TextWrapping = 'Wrap'
+    $grade.Margin = [System.Windows.Thickness]::new(0, 8, 0, 0)
+    $grade.Text = 'Green = good for games (under 40 ms, no loss). Amber = usable. Red = check your Wi-Fi or cable.'
+    [void]$script:PingResults.Children.Add($grade)
+}
+
+function Add-SparkRow {
+    param($Panel, $Samples)
+    $bar = New-Object System.Windows.Controls.StackPanel
+    $bar.Orientation = 'Horizontal'
+    $bar.Margin = [System.Windows.Thickness]::new(170, 0, 0, 9)
+    foreach ($ms in $Samples) {
+        $b = New-Object System.Windows.Controls.Border
+        $b.Width = 9
+        $b.Height = 12
+        $b.CornerRadius = [System.Windows.CornerRadius]::new(2)
+        $b.Margin = [System.Windows.Thickness]::new(0, 0, 3, 0)
+        $b.Background = if ($ms -lt 0) { Br 'line2' } elseif ($ms -lt 40) { Br 'ok' } elseif ($ms -lt 100) { Br 'warn' } else { Br 'danger' }
+        $b.ToolTip = if ($ms -lt 0) { 'lost' } else { "$ms ms" }
+        [void]$bar.Children.Add($b)
+    }
+    [void]$Panel.Children.Add($bar)
+}
+
+function Show-Connection {
+    if (-not $script:ConnBox) { return }
+    $lines = @()
+    try {
+        $ad = @(Get-NetAdapter -Physical -ErrorAction Stop | Where-Object { $_.Status -eq 'Up' }) | Select-Object -First 1
+        if (-not $ad) { throw 'No connected adapter.' }
+        $lines += 'Adapter : ' + $ad.Name + '  (' + $ad.InterfaceDescription + ')'
+        $lines += 'Link    : ' + $ad.LinkSpeed
+        $ip = @(Get-NetIPAddress -InterfaceIndex $ad.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue) | Select-Object -First 1
+        if ($ip) { $lines += 'IPv4    : ' + $ip.IPAddress + '/' + $ip.PrefixLength }
+        $gw = @(Get-NetRoute -InterfaceIndex $ad.ifIndex -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue) | Select-Object -First 1
+        if ($gw) { $lines += 'Gateway : ' + $gw.NextHop }
+        $dns = @(Get-DnsClientServerAddress -InterfaceIndex $ad.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue).ServerAddresses
+        if ($dns) { $lines += 'DNS     : ' + ($dns -join ', ') }
+        $w = (netsh wlan show interfaces) -join "`n"
+        if ($w -match 'Signal\s*:\s*(\d+)%') { $lines += 'Wi-Fi   : ' + $Matches[1] + '% signal' }
+        if ($w -match 'Receive rate \(Mbps\)\s*:\s*(\d+)') { $lines += 'Wi-Fi   : ' + $Matches[1] + ' Mbps receive rate' }
+    } catch {
+        $lines += 'Could not read the adapter: ' + $_.Exception.Message
+    }
+    $script:ConnBox.Text = ($lines -join "`r`n")
+}
+
+function Test-Mtu {
+    if (-not $script:ConnBox) { return }
+    $script:ConnBox.Text = 'Testing the largest packet that passes without splitting...'
+    DoEvents
+    $sizes = 1472, 1464, 1452, 1440, 1400, 1300
+    $best = 0
+    foreach ($size in $sizes) {
+        $script:ConnBox.Text = "Testing $size bytes..."
+        DoEvents
+        & ping -n 1 -f -l $size -w 1200 1.1.1.1 2>&1 | Out-Null
+        $ok = ($LASTEXITCODE -eq 0)
+        if ($ok -and $best -eq 0) { $best = $size }
+        Write-Log ("MTU probe {0} bytes: {1}" -f $size, $(if ($ok) { 'reply' } else { 'no reply' }))
+    }
+    if ($best -gt 0) {
+        $script:LastMtu = $best + 28
+        if ($script:BtnApplyMtu) { $script:BtnApplyMtu.IsEnabled = $true }
+        $script:ConnBox.Text = "Largest clean payload: $best bytes.`r`nSuggested MTU: $($best + 28) (payload + 28 bytes of header).`r`nPress Apply MTU to use it."
+    } else {
+        $script:ConnBox.Text = 'No clean reply at any test size. The link may block ping or need a smaller MTU.'
+    }
+}
+
+function Trace-Route {
+    if (-not $script:ConnBox) { return }
+    $script:ConnBox.Text = 'Tracing the path to 1.1.1.1... this can take 15 seconds.'
+    $script:Status.Text = 'Trace route running...'
+    DoEvents
+    $job = Start-Job -ScriptBlock { tracert -d -h 12 -w 700 1.1.1.1 2>&1 | Out-String }
+    while ($job.State -eq 'Running') {
+        DoEvents
+        Start-Sleep -Milliseconds 250
+    }
+    $out = Receive-Job $job -ErrorAction SilentlyContinue
+    Remove-Job $job -Force -ErrorAction SilentlyContinue
+    $script:ConnBox.Text = "$out".Trim()
+    $script:Status.Text = 'Ready.'
+    Write-Log 'Trace route to 1.1.1.1 finished.'
+}
+
+function Set-DnsPreset {
+    param([string]$Primary, [string]$Secondary, [string]$Primary6 = '', [string]$Secondary6 = '')
+    $adapters = @(Get-NetAdapter -Physical -ErrorAction Stop | Where-Object { $_.Status -eq 'Up' })
+    if ($adapters.Count -eq 0) { throw 'No connected adapter was found.' }
+    $list = @($Primary, $Secondary)
+    if ($Primary6) { $list += $Primary6 }
+    if ($Secondary6) { $list += $Secondary6 }
+    foreach ($a in $adapters) {
+        Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ServerAddresses $list -ErrorAction Stop
+    }
+    Clear-DnsClientCache
+}
+
+function Invoke-DnsBench {
+    $script:DnsResults.Children.Clear()
+    Add-ResultRow -Panel $script:DnsResults -A 'PROVIDER' -B 'SERVER' -C 'MS' -D '' -E '' -F '' -Color '#5B6472' -Header
+
+    $rows = @()
+    Write-Log 'DNS speed test started.'
+
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    $best = $null
+    for ($i = 0; $i -lt 3; $i++) {
+        $script:Status.Text = "Timing the system DNS ($($i + 1) of 3)"
+        DoEvents
+        $probe = 'pulse-' + [guid]::NewGuid().ToString('N').Substring(0, 10) + '.com'
+        $sw.Restart()
+        try { Resolve-DnsName -Name $probe -Type A -DnsOnly -ErrorAction Stop | Out-Null } catch { }
+        $sw.Stop()
+        if ($null -eq $best -or $sw.ElapsedMilliseconds -lt $best) { $best = $sw.ElapsedMilliseconds }
+    }
+    if ($null -ne $best) { $rows += [pscustomobject]@{ Name = 'System (current)'; Primary = '(automatic)'; Ms = $best; Current = $true } }
+
+    foreach ($srv in $script:DnsServers) {
+        $best = $null
+        for ($i = 0; $i -lt 3; $i++) {
+            $script:Status.Text = "Timing $($srv.Name) ($($i + 1) of 3)"
+            DoEvents
+            $probe = 'pulse-' + [guid]::NewGuid().ToString('N').Substring(0, 10) + '.com'
+            $sw.Restart()
+            try { Resolve-DnsName -Name $probe -Server $srv.Primary -Type A -DnsOnly -QuickTimeout -ErrorAction Stop | Out-Null } catch { }
+            $sw.Stop()
+            if ($null -eq $best -or $sw.ElapsedMilliseconds -lt $best) { $best = $sw.ElapsedMilliseconds }
+        }
+        $rows += [pscustomobject]@{ Name = $srv.Name; Primary = $srv.Primary; Ms = $best; Current = $false; Secondary = $srv.Secondary }
+    }
+
+    $fastest = $rows | Where-Object { -not $_.Current } | Sort-Object Ms | Select-Object -First 1
+    foreach ($row in $rows) {
+        $color = if ($row.Ms -lt 60) { 'ok' } elseif ($row.Ms -lt 150) { 'warn' } else { 'danger' }
+        Add-ResultRow -Panel $script:DnsResults -A $row.Name -B $row.Primary -C "$($row.Ms) ms" -D '' -E '' -F '' -Color $color
+        Write-Log ("  {0} ({1}): {2} ms" -f $row.Name, $row.Primary, $row.Ms)
+    }
+
+    $script:FastestDns = $fastest
+    if ($fastest) {
+        if ($script:BtnUseDns) { $script:BtnUseDns.IsEnabled = $true }
+        $foot = New-Object System.Windows.Controls.TextBlock
+        $foot.FontSize = 12.5
+        $foot.Foreground = Br 'ink2'
+        $foot.Margin = [System.Windows.Thickness]::new(0, 8, 0, 0)
+        $foot.Text = "Fastest public resolver: $($fastest.Name) at $($fastest.Ms) ms."
+        [void]$script:DnsResults.Children.Add($foot)
+        Write-Log "Fastest DNS: $($fastest.Name) ($($fastest.Primary)) at $($fastest.Ms) ms."
+    }
+}
+
+# ---------------------------------------------------------------- games
+
+function Set-AppCompatFlag {
+    param([string]$Exe, [string]$Flag)
+    $key = 'HKCU:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers'
+    $cur = "$(Get-RegValue $key $Exe)"
+    $flags = @()
+    if ($cur) { $flags = @($cur -split '\s+' | Where-Object { $_ -and $_ -ne '~' }) }
+    if ($flags -notcontains $Flag) { $flags += $Flag }
+    Set-RegValue $key $Exe ('~ ' + ($flags -join ' ')) -Kind String
+}
+
+function Remove-AppCompatFlag {
+    param([string]$Exe, [string]$Flag)
+    $key = 'HKCU:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers'
+    $cur = "$(Get-RegValue $key $Exe)"
+    if (-not $cur) { return }
+    $flags = @($cur -split '\s+' | Where-Object { $_ -and $_ -ne '~' -and $_ -ne $Flag })
+    if ($flags.Count -eq 0) { Remove-RegValue $key $Exe }
+    else { Set-RegValue $key $Exe ('~ ' + ($flags -join ' ')) -Kind String }
+}
+
+function Find-GameExe {
+    param([string]$Folder)
+    $bad = @('unins', 'setup', 'vc_redist', 'dxsetup', 'dxwebsetup', 'crash', 'handler', 'easyanticheat', 'eac_', 'battleye', 'beservice', 'dotnet', 'oalinst', 'prereq')
+    $best = $null
+    foreach ($f in @(Get-ChildItem -LiteralPath $Folder -Filter *.exe -Recurse -Depth 3 -File -ErrorAction SilentlyContinue)) {
+        $n = $f.Name.ToLower()
+        $skip = $false
+        foreach ($b in $bad) { if ($n.Contains($b)) { $skip = $true; break } }
+        if ($skip) { continue }
+        if (-not $best -or $f.Length -gt $best.Length) { $best = $f }
+    }
+    if ($best) { return $best.FullName }
+    return $null
+}
+
+function Get-InstalledGames {
+    $found = New-Object System.Collections.ArrayList
+    $seen = @{}
+
+    function Add-Found {
+        param([string]$Name, [string]$Folder, [string]$Launcher, [string]$AppId = '')
+        if (-not $Name -or -not $Folder) { return }
+        if (-not (Test-Path -LiteralPath $Folder)) { return }
+        $key = ($Name -replace '[^a-zA-Z0-9]', '').ToLower()
+        if (-not $key) { return }
+        if ($script:GameBlocklist -contains $key) { return }
+        if ($seen.ContainsKey($key)) { return }
+        $exe = Find-GameExe -Folder $Folder
+        if (-not $exe) { return }
+        $seen[$key] = $true
+        [void]$found.Add([pscustomobject]@{
+            Id       = $key
+            Name     = $Name
+            Folder   = (Resolve-Path -LiteralPath $Folder).Path
+            Exe      = $exe
+            ExeName  = (Split-Path -Leaf $exe)
+            Launcher = $Launcher
+            AppId    = $AppId
+        })
+    }
+
+    # Steam libraries
+    $steam = Get-RegValue 'HKCU:\SOFTWARE\Valve\Steam' 'SteamPath'
+    $script:SteamRoot = $steam
+    $libs = @()
+    if ($steam) {
+        $vdf = Join-Path $steam 'steamapps\libraryfolders.vdf'
+        if (Test-Path -LiteralPath $vdf) {
+            $raw = Get-Content -LiteralPath $vdf -Raw
+            foreach ($m in [regex]::Matches($raw, '"path"\s+"([^"]+)"')) {
+                $p = $m.Groups[1].Value -replace '\\\\', '\'
+                if ($p -match 'steamapps$') { $libs += $p } else { $libs += (Join-Path $p 'steamapps') }
+            }
+        }
+        $libs += (Join-Path $steam 'steamapps')
+    } else {
+        $libs += 'C:\Program Files (x86)\Steam\steamapps'
+    }
+    $appMap = @{}
+    foreach ($lib in @($libs | Select-Object -Unique)) {
+        foreach ($man in @(Get-ChildItem -Path (Join-Path $lib '*.acf') -File -ErrorAction SilentlyContinue)) {
+            $txt = Get-Content -LiteralPath $man.FullName -Raw -ErrorAction SilentlyContinue
+            if (-not $txt) { continue }
+            $aid = if ($txt -match '"appid"\s+"(\d+)"') { $matches[1] } else { $null }
+            $dir = if ($txt -match '"installdir"\s+"([^"]+)"') { $matches[1] } else { $null }
+            if ($aid -and $dir) { $appMap[$dir.ToLower()] = $aid }
+        }
+    }
+    foreach ($lib in @($libs | Select-Object -Unique)) {
+        $common = Join-Path $lib 'common'
+        if (-not (Test-Path -LiteralPath $common)) { continue }
+        foreach ($d in @(Get-ChildItem -LiteralPath $common -Directory -ErrorAction SilentlyContinue)) {
+            Add-Found -Name $d.Name -Folder $d.FullName -Launcher 'Steam' -AppId "$($appMap[$d.Name.ToLower()])"
+        }
+    }
+
+    # Epic
+    $epic = 'C:\ProgramData\Epic\EpicGamesLauncher\Data\Manifests'
+    if (Test-Path -LiteralPath $epic) {
+        foreach ($f in @(Get-ChildItem -LiteralPath $epic -Filter *.item -File -ErrorAction SilentlyContinue)) {
+            try {
+                $j = Get-Content -LiteralPath $f.FullName -Raw | ConvertFrom-Json
+                Add-Found -Name $j.DisplayName -Folder $j.InstallLocation -Launcher 'Epic'
+            } catch { }
+        }
+    }
+
+    # Roblox
+    $rl = Join-Path $env:LOCALAPPDATA 'Roblox\Versions'
+    if (Test-Path -LiteralPath $rl) {
+        foreach ($d in @(Get-ChildItem -LiteralPath $rl -Directory -ErrorAction SilentlyContinue)) {
+            if (Test-Path -LiteralPath (Join-Path $d.FullName 'RobloxPlayerBeta.exe')) {
+                Add-Found -Name 'Roblox' -Folder $d.FullName -Launcher 'Roblox'
+            }
+        }
+    }
+
+    # App list, limited to known game folders
+    $roots = @(
+        'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
+        'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*',
+        'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'
+    )
+    $hints = 'steamapps', 'Epic Games', 'Ubisoft Game Launcher\games', 'Riot Games', 'Battle.net', 'Origin Games', 'GOG Games', 'XboxGames'
+    foreach ($r in $roots) {
+        foreach ($app in @(Get-ItemProperty $r -ErrorAction SilentlyContinue)) {
+            if (-not $app.InstallLocation -or -not $app.DisplayName) { continue }
+            $loc = $app.InstallLocation.TrimEnd('\')
+            $isGame = $false
+            foreach ($h in $hints) { if ($loc -like "*$h*") { $isGame = $true; break } }
+            if (-not $isGame) { continue }
+            $launcher = 'Launcher'
+            if ($loc -like '*steamapps*') { $launcher = 'Steam' }
+            elseif ($loc -like '*Epic*') { $launcher = 'Epic' }
+            elseif ($loc -like '*Ubisoft*') { $launcher = 'Ubisoft' }
+            elseif ($loc -like '*Riot*') { $launcher = 'Riot' }
+            Add-Found -Name $app.DisplayName -Folder $loc -Launcher $launcher
+        }
+    }
+
+    return @($found | Sort-Object Name)
+}
+
+function Build-GameTweaks {
+    $list = New-Object System.Collections.ArrayList
+    foreach ($g in $script:Games) {
+        foreach ($opt in $script:GameOptions) {
+            $t = New-Tweak -Id ("game|{0}|{1}" -f $g.Id, $opt.Id) -Name ("{0} - {1}" -f $opt.Name, $g.Name) -Cat 'Games' -Risk $opt.Risk -Exp:$opt.Exp -Desc $opt.Desc
+            $t | Add-Member -NotePropertyName Game -NotePropertyValue $g -Force
+            $t | Add-Member -NotePropertyName Option -NotePropertyValue $opt -Force
+            $t | Add-Member -NotePropertyName Detect -NotePropertyValue { param($x) & $x.Option.Detect $x.Game } -Force
+            $t | Add-Member -NotePropertyName Apply -NotePropertyValue { param($x) & $x.Option.Apply $x.Game } -Force
+            $t | Add-Member -NotePropertyName Undo -NotePropertyValue { param($x) & $x.Option.Undo $x.Game } -Force
+            [void]$list.Add($t)
+        }
+    }
+    $script:GameTweaks = @($list)
+    $script:Active = @($script:Tweaks) + @($script:GameTweaks)
+}
+
+function New-GameCard {
+    param($g)
+    $card = New-Object System.Windows.Controls.Border
+    $card.Style = $window.FindResource('Card')
+    $card.Padding = [System.Windows.Thickness]::new(14, 13, 16, 13)
+    $card.Margin = [System.Windows.Thickness]::new(0, 0, 0, 10)
+
+    $outer = New-Object System.Windows.Controls.Grid
+    $oc0 = New-Object System.Windows.Controls.ColumnDefinition
+    $oc0.Width = [System.Windows.GridLength]::Auto
+    $oc1 = New-Object System.Windows.Controls.ColumnDefinition
+    $oc1.Width = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star)
+    [void]$outer.ColumnDefinitions.Add($oc0)
+    [void]$outer.ColumnDefinitions.Add($oc1)
+
+    $artBox = New-Object System.Windows.Controls.Border
+    $artBox.Width = 76
+    $artBox.Height = 101
+    $artBox.CornerRadius = [System.Windows.CornerRadius]::new(3)
+    $artBox.Background = Br 'bg0'
+    $artBox.BorderBrush = Br 'line'
+    $artBox.BorderThickness = [System.Windows.Thickness]::new(1)
+    $artBox.Margin = [System.Windows.Thickness]::new(0, 0, 14, 0)
+    $artBox.VerticalAlignment = 'Top'
+    $art = $null
+    try { $art = Get-GameArt $g } catch { }
+    if ($art) {
+        $img = New-Object System.Windows.Controls.Image
+        $img.Source = $art
+        $img.Stretch = 'UniformToFill'
+        $img.ClipToBounds = $true
+        $artBox.Child = $img
+    } else {
+        $letter = New-Object System.Windows.Controls.TextBlock
+        $letter.Text = $g.Name.Substring(0, 1).ToUpper()
+        $letter.FontFamily = New-Object System.Windows.Media.FontFamily $script:FDisplay
+        $letter.FontSize = 28
+        $letter.FontWeight = 'SemiBold'
+        $letter.Foreground = Br 'accent'
+        $letter.HorizontalAlignment = 'Center'
+        $letter.VerticalAlignment = 'Center'
+        $artBox.Child = $letter
+    }
+    [void]$outer.Children.Add($artBox)
+
+    $col = New-Object System.Windows.Controls.StackPanel
+
+    $title = New-Object System.Windows.Controls.TextBlock
+    $title.Text = $g.Name
+    $title.FontSize = 15
+    $title.FontWeight = 'SemiBold'
+    $title.Foreground = Br 'ink'
+    [void]$col.Children.Add($title)
+
+    $sub = New-Object System.Windows.Controls.TextBlock
+    $sub.Text = '{0}   |   {1}' -f $g.Launcher, $g.ExeName
+    $sub.FontSize = 12
+    $sub.Foreground = Br 'ink3'
+    $sub.Margin = [System.Windows.Thickness]::new(0, 2, 0, 0)
+    [void]$col.Children.Add($sub)
+
+    $path = New-Object System.Windows.Controls.TextBlock
+    $path.Text = $g.Folder
+    $path.FontFamily = New-Object System.Windows.Media.FontFamily $script:FMono
+    $path.FontSize = 11
+    $path.Foreground = Br 'ink3'
+    $path.Opacity = 0.75
+    $path.TextTrimming = 'CharacterEllipsis'
+    $path.MaxWidth = 640
+    $path.HorizontalAlignment = 'Left'
+    $path.ToolTip = $g.Folder
+    [void]$col.Children.Add($path)
+
+    $srow = New-Object System.Windows.Controls.StackPanel
+    $srow.Orientation = 'Horizontal'
+    $srow.Margin = [System.Windows.Thickness]::new(0, 13, 0, 0)
+    $slabel = New-Object System.Windows.Controls.TextBlock
+    $slabel.Text = 'Speed level'
+    $slabel.FontSize = 12.5
+    $slabel.Foreground = Br 'ink3'
+    $slabel.VerticalAlignment = 'Center'
+    $slabel.Margin = [System.Windows.Thickness]::new(0, 0, 12, 0)
+    [void]$srow.Children.Add($slabel)
+
+    $slider = New-Object System.Windows.Controls.Slider
+    $slider.Style = $window.FindResource('LevelSlider')
+    $slider.Minimum = 0
+    $slider.Maximum = 100
+    $slider.Width = 220
+    $slider.TickFrequency = 5
+    $slider.IsSnapToTickEnabled = $true
+    $slider.VerticalAlignment = 'Center'
+    $slider.Tag = $g.Id
+    $slider.ToolTip = '0 keeps Windows as it is. Each step ticks the options above its level.'
+    [void]$srow.Children.Add($slider)
+
+    $sval = New-Object System.Windows.Controls.TextBlock
+    $sval.Text = 'off'
+    $sval.FontFamily = New-Object System.Windows.Media.FontFamily $script:FMono
+    $sval.FontSize = 12
+    $sval.Foreground = Br 'accent'
+    $sval.VerticalAlignment = 'Center'
+    $sval.Margin = [System.Windows.Thickness]::new(12, 0, 0, 0)
+    [void]$srow.Children.Add($sval)
+    $script:GameSelLabels[$g.Id] = $sval
+    $script:GameSliders[$g.Id] = $slider
+    [void]$col.Children.Add($srow)
+
+    $hint = New-Object System.Windows.Controls.TextBlock
+    $hint.Text = 'left keeps quality    |    right ticks more of the nine options'
+    $hint.FontSize = 11.5
+    $hint.Foreground = Br 'ink3'
+    $hint.Opacity = 0.8
+    [void]$col.Children.Add($hint)
+
+    $row = New-Object System.Windows.Controls.WrapPanel
+    $row.Margin = [System.Windows.Thickness]::new(0, 11, 0, 0)
+    $applied = 0
+    $checks = @{}
+    foreach ($opt in $script:GameOptions) {
+        $t = $script:GameTweaks | Where-Object { $_.Game.Id -eq $g.Id -and $_.Option.Id -eq $opt.Id } | Select-Object -First 1
+        if (-not $t) { continue }
+        $isOn = Get-AppliedState $t
+        $script:Applied[$t.Id] = $isOn
+        if ($isOn) { $applied++ }
+
+        $cb = New-Object System.Windows.Controls.CheckBox
+        $cb.Style = $window.FindResource('CheckRow')
+        $cb.Content = if ($opt.Exp) { '{0} (exp)' -f $opt.Name } else { $opt.Name }
+        $cb.ToolTip = $opt.Desc
+        $cb.Tag = $t
+        $cb.IsChecked = [bool]$script:State[$t.Id]
+        if ($isOn) { $cb.IsEnabled = $false }
+
+        $cb.Add_Checked({
+            param($s, $e)
+            $script:State[$s.Tag.Id] = $true
+            Update-SelectionCounter
+        })
+        $cb.Add_Unchecked({
+            param($s, $e)
+            $script:State[$s.Tag.Id] = $false
+            Update-SelectionCounter
+        })
+        $checks[$opt.Id] = $cb
+        [void]$row.Children.Add($cb)
+    }
+    $script:GameChecks[$g.Id] = $checks
+    [void]$col.Children.Add($row)
+
+    $slider.Add_ValueChanged({
+        param($s, $e)
+        if ($script:SliderGuard) { return }
+        $script:SliderGuard = $true
+        $gid = $s.Tag
+        $val = [int]$s.Value
+        $lbl = $script:GameSelLabels[$gid]
+        if ($lbl) {
+            $lbl.Text = if ($val -le 0) { 'off' } elseif ($val -lt 45) { 'light' } elseif ($val -lt 75) { 'balanced' } elseif ($val -lt 95) { 'fast' } else { 'max' }
+        }
+        $box = $script:GameChecks[$gid]
+        foreach ($opt in $script:GameOptions) {
+            $cb = $box[$opt.Id]
+            if (-not $cb -or -not $cb.IsEnabled) { continue }
+            $want = ([int]$opt.Level -le $val)
+            if ($cb.IsChecked -ne $want) { $cb.IsChecked = $want }
+        }
+        Update-SelectionCounter
+        $script:SliderGuard = $false
+    })
+
+    $foot = New-Object System.Windows.Controls.StackPanel
+    $foot.Orientation = 'Horizontal'
+    $foot.Margin = [System.Windows.Thickness]::new(0, 4, 0, 0)
+    $open = New-Object System.Windows.Controls.Button
+    $open.Content = 'Open game folder'
+    $open.Style = $window.FindResource('Flat')
+    $open.Padding = [System.Windows.Thickness]::new(10, 4, 10, 4)
+    $open.FontSize = 12
+    $open.Tag = $g.Folder
+    $open.Add_Click({ param($s, $e) Start-Process explorer.exe $s.Tag })
+    [void]$foot.Children.Add($open)
+
+    $state = New-Object System.Windows.Controls.TextBlock
+    $state.Text = '{0} of {1} options on' -f $applied, $script:GameOptions.Count
+    $state.FontFamily = New-Object System.Windows.Media.FontFamily $script:FMono
+    $state.FontSize = 11.5
+    $state.Foreground = if ($applied -gt 0) { Br 'ok' } else { Br 'ink3' }
+    $state.VerticalAlignment = 'Center'
+    $state.Margin = [System.Windows.Thickness]::new(12, 0, 0, 0)
+    [void]$foot.Children.Add($state)
+    [void]$col.Children.Add($foot)
+
+    [System.Windows.Controls.Grid]::SetColumn($col, 1)
+    [void]$outer.Children.Add($col)
+    $card.Child = $outer
+    return $card
+}
+
+function Get-GameArt {
+    param($g)
+    if ($g.PSObject.Properties.Name -contains 'Art' -and $g.Art) { return $g.Art }
+    $src = $null
+    if ($g.AppId -and $script:SteamRoot) {
+        $base = Join-Path $script:SteamRoot ('appcache\librarycache\' + $g.AppId)
+        foreach ($n in 'library_600x900.jpg', 'library_600x900_2x.jpg', 'header.jpg', 'library_header.jpg', 'library_hero.jpg') {
+            $p = Join-Path $base $n
+            if (Test-Path -LiteralPath $p) { $src = $p; break }
+        }
+    }
+    if (-not $src -and $g.Exe -and (Test-Path -LiteralPath $g.Exe)) {
+        try {
+            Add-Type -AssemblyName System.Drawing
+            $ico = [System.Drawing.Icon]::ExtractAssociatedIcon($g.Exe)
+            if ($ico) {
+                $bmp = $ico.ToBitmap()
+                $tmp = Join-Path $env:TEMP ('pulse-art-{0}.png' -f $g.Id)
+                $bmp.Save($tmp, [System.Drawing.Imaging.ImageFormat]::Png)
+                $bmp.Dispose()
+                $src = $tmp
+            }
+        } catch { }
+    }
+    if (-not $src) { return $null }
+    try {
+        $img = New-Object System.Windows.Media.Imaging.BitmapImage
+        $img.BeginInit()
+        $img.CacheOption = 'OnLoad'
+        $img.DecodePixelWidth = 168
+        $img.UriSource = [Uri]$src
+        $img.EndInit()
+        $img.Freeze()
+        $g | Add-Member -NotePropertyName Art -NotePropertyValue $img -Force
+        if ($src -like (Join-Path $env:TEMP 'pulse-art-*')) { Remove-Item -LiteralPath $src -Force -ErrorAction SilentlyContinue }
+        return $img
+    } catch { return $null }
+}
+
+function Show-Games {
+    $script:ListPanel.Children.Clear()
+    $script:CardIndex = @{}
+
+    $head = New-Object System.Windows.Controls.StackPanel
+    $head.Margin = [System.Windows.Thickness]::new(0, 0, 0, 4)
+
+    $d = New-Object System.Windows.Controls.TextBlock
+    $d.Text = 'Games come from Steam, Epic, Ubisoft, Roblox and the Windows app list. These are Windows settings that help a game run. The graphics options inside a game are not touched.'
+    $d.FontSize = 13
+    $d.Foreground = Br 'ink3'
+    $d.TextWrapping = 'Wrap'
+    $d.Margin = [System.Windows.Thickness]::new(0, 2, 0, 0)
+    [void]$head.Children.Add($d)
+
+    $row = New-Object System.Windows.Controls.StackPanel
+    $row.Orientation = 'Horizontal'
+    $row.Margin = [System.Windows.Thickness]::new(0, 12, 0, 8)
+
+    $rescan = New-Object System.Windows.Controls.Button
+    $rescan.Content = 'Rescan games'
+    $rescan.Style = $window.FindResource('Flat')
+    $rescan.Margin = [System.Windows.Thickness]::new(0, 0, 8, 0)
+    $rescan.Add_Click({
+        if ($script:Busy) { return }
+        $script:Busy = $true
+        $script:Status.Text = 'Scanning for games...'
+        DoEvents
+        try {
+            $script:Games = @(Get-InstalledGames)
+            Build-GameTweaks
+            Reset-DetectCache
+            Write-Log ('Game scan found {0} game(s).' -f $script:Games.Count)
+            Show-Toast ("Found {0} games." -f $script:Games.Count)
+        } catch {
+            Write-Log ('Game scan failed: ' + $_.Exception.Message) 'error'
+            Show-Toast 'The game scan failed. See the log.' 'danger'
+        }
+        $script:Busy = $false
+        $script:Status.Text = 'Ready.'
+        Update-Chrome
+        Show-Games
+    })
+    [void]$row.Children.Add($rescan)
+
+    $addBtn = New-Object System.Windows.Controls.Button
+    $addBtn.Content = 'Add a game .exe'
+    $addBtn.Style = $window.FindResource('Flat')
+    $addBtn.Add_Click({
+        Add-Type -AssemblyName System.Windows.Forms
+        $dlg = New-Object System.Windows.Forms.OpenFileDialog
+        $dlg.Filter = 'Programs (*.exe)|*.exe'
+        $dlg.Title = 'Pick the game program'
+        if ($dlg.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { return }
+        $exe = $dlg.FileName
+        $name = [System.IO.Path]::GetFileNameWithoutExtension($exe)
+        $folder = Split-Path -Parent $exe
+        $id = ($name -replace '[^a-zA-Z0-9]', '').ToLower()
+        if (@($script:Games | Where-Object { $_.Id -eq $id }).Count -gt 0) {
+            Show-Toast "$name is already in the list." 'warn'
+            return
+        }
+        $script:Games = @($script:Games) + [pscustomobject]@{
+            Id = $id; Name = $name; Folder = $folder; Exe = $exe; ExeName = (Split-Path -Leaf $exe); Launcher = 'Added by you'
+        }
+        Build-GameTweaks
+        Write-Log "Added game: $name"
+        Update-Chrome
+        Show-Games
+    })
+    [void]$row.Children.Add($addBtn)
+    [void]$head.Children.Add($row)
+
+    [void]$script:ListPanel.Children.Add((New-RuleHeader 'Games' @($script:Games).Count))
+    [void]$script:ListPanel.Children.Add($head)
+
+    if (@($script:Games).Count -eq 0) {
+        $empty = New-Object System.Windows.Controls.Border
+        $empty.Style = $window.FindResource('Card')
+        $empty.Padding = [System.Windows.Thickness]::new(22, 18, 22, 18)
+        $empty.Margin = [System.Windows.Thickness]::new(0, 8, 0, 0)
+        $es = New-Object System.Windows.Controls.StackPanel
+        $e1 = New-Object System.Windows.Controls.TextBlock
+        $e1.Text = 'No games were found.'
+        $e1.FontSize = 15
+        $e1.FontWeight = 'SemiBold'
+        $e1.Foreground = Br 'ink'
+        $e2 = New-Object System.Windows.Controls.TextBlock
+        $e2.Text = 'Install a game through Steam or Epic and press Rescan games, or point this app at the game program with Add a game .exe.'
+        $e2.FontSize = 13
+        $e2.Foreground = Br 'ink3'
+        $e2.TextWrapping = 'Wrap'
+        $e2.Margin = [System.Windows.Thickness]::new(0, 6, 0, 0)
+        [void]$es.Children.Add($e1)
+        [void]$es.Children.Add($e2)
+        $empty.Child = $es
+        [void]$script:ListPanel.Children.Add($empty)
+        Update-SelectionCounter
+        return
+    }
+
+    foreach ($g in $script:Games) { [void]$script:ListPanel.Children.Add((New-GameCard $g)) }
+    Update-SelectionCounter
+    $window.Dispatcher.BeginInvoke([Action]{ $script:Scroll.ScrollToTop() }, [System.Windows.Threading.DispatcherPriority]::ContextIdle) | Out-Null
+}
+
+# ---------------------------------------------------------------- wiring
+
+$script:SearchTimer = New-Object System.Windows.Threading.DispatcherTimer
+$script:SearchTimer.Interval = [TimeSpan]::FromMilliseconds(400)
+$script:SearchTimer.Add_Tick({
+    $script:SearchTimer.Stop()
+    if ($script:Filter -ne 'Games') { Show-List }
+})
+
+function Select-SafeFixes {
+    foreach ($t in $script:Tweaks) {
+        if (-not $t.OneShot -and -not $t.Exp -and -not $script:Applied[$t.Id]) { $script:State[$t.Id] = $true }
+    }
+    Show-List
+    Write-Log 'Ticked every base change without an experimental tag. Game options stay off.'
+}
+
+function Rescan-State {
+    Reset-DetectCache
+    Show-List
+    $script:Status.Text = 'Scan done.'
+    Show-Toast 'Read the current state of this PC again.'
+}
+
+$script:SearchBox.Add_TextChanged({
+    param($s, $e)
+    if ($script:SuppressSearch) { return }
+    $script:Search = "$($s.Text)".Trim()
+    $script:SearchHint.Visibility = if ($script:Search) { 'Collapsed' } else { 'Visible' }
+    $script:SearchTimer.Stop()
+    $script:SearchTimer.Start()
+})
+
+$window.FindName('NavAll').Add_Click({ Set-Nav 'All' })
+$window.FindName('NavSystem').Add_Click({ Set-Nav 'System' })
+$window.FindName('NavPrivacy').Add_Click({ Set-Nav 'Privacy' })
+$window.FindName('NavNetwork').Add_Click({ Set-Nav 'Network' })
+$window.FindName('NavPing').Add_Click({ Set-Nav 'Ping' })
+$window.FindName('NavGames').Add_Click({ Set-Nav 'Games' })
+$window.FindName('NavVisual').Add_Click({ Set-Nav 'Visual' })
+$window.FindName('NavRegistry').Add_Click({ Set-Nav 'Registry' })
+$window.FindName('NavMaintenance').Add_Click({ Set-Nav 'Maintenance' })
+
+$script:BtnApply.Add_Click({ Invoke-Apply })
+$script:BtnUndo.Add_Click({ Invoke-Undo })
+$script:BtnScan.Add_Click({ Rescan-State })
+$script:BtnSafe.Add_Click({ Select-SafeFixes })
+$window.FindName('ThemePanel').Add_Click({ Set-Theme 'Panel' -Rebuild })
+$window.FindName('ThemePaper').Add_Click({ Set-Theme 'Paper' -Rebuild })
+$window.FindName('BtnKeys').Add_Click({ Show-Palette })
+$window.FindName('BtnOpenLog').Add_Click({ try { Start-Process notepad.exe $script:LogPath } catch { Show-Toast 'Could not open the log file.' 'danger' } })
+$window.FindName('SearchBox').Add_LostKeyboardFocus({
+    if (-not $window.FindName('SearchBox').Text) { $script:SearchHint.Visibility = 'Visible' }
+})
+
+function Find-Score {
+    param([string]$Hay, [string]$Needle)
+    if (-not $Needle) { return 1 }
+    $h = $Hay.ToLower()
+    $n = $Needle.ToLower()
+    $i = $h.IndexOf($n)
+    if ($i -ge 0) { return 200 - $i }
+    $j = 0
+    foreach ($ch in $h.ToCharArray()) {
+        if ($j -lt $n.Length -and $ch -eq $n[$j]) { $j++ }
+    }
+    if ($j -eq $n.Length) { return 50 }
+    return -1
+}
+
+function Get-PaletteItems {
+    $list = New-Object System.Collections.ArrayList
+    foreach ($old in $script:RecentItems) { [void]$list.Add($old) }
+
+    foreach ($tab in @('All', 'System', 'Privacy', 'Network', 'Games', 'Ping', 'Visual', 'Registry', 'Maintenance')) {
+        $label = if ($tab -eq 'All') { 'Go to all changes' } elseif ($tab -eq 'Ping') { 'Go to ping lab' } else { "Go to $tab" }
+        [void]$list.Add([pscustomobject]@{
+            Label = $label; Hint = 'tab'; Key = ''; Kind = 'tab'; Id = $tab; Cat = $tab
+        })
+    }
+
+    $actions = @(
+        @{ Id = 'apply'; Label = 'Apply the ticked changes'; Key = 'Ctrl+Enter' },
+        @{ Id = 'safe'; Label = 'Select every safe change'; Key = '' },
+        @{ Id = 'undo'; Label = 'Undo every applied change'; Key = '' },
+        @{ Id = 'rescan'; Label = 'Rescan this PC'; Key = 'F5' },
+        @{ Id = 'theme'; Label = 'Switch between Panel and Paper'; Key = '' },
+        @{ Id = 'log'; Label = 'Open the log file'; Key = '' },
+        @{ Id = 'about'; Label = 'About Jordans PC Optimizer'; Key = '' }
+    )
+    foreach ($action in $actions) {
+        [void]$list.Add([pscustomobject]@{
+            Label = $action.Label; Hint = 'action'; Key = $action.Key; Kind = 'action'; Id = $action.Id; Cat = ''
+        })
+    }
+
+    foreach ($t in $script:Tweaks) {
+        [void]$list.Add([pscustomobject]@{
+            Label = $t.Name
+            Hint = "$($t.Cat) | $($t.Risk.ToLower()) risk"
+            Key = ''
+            Kind = 'tweak'
+            Id = $t.Id
+            Cat = $t.Cat
+        })
+    }
+    return $list
+}
+
+function Update-Palette {
+    param([string]$Query)
+    $window.FindName('PaletteHint').Visibility = if ($Query) { 'Collapsed' } else { 'Visible' }
+    $scored = New-Object System.Collections.ArrayList
+    $order = 0
+    foreach ($item in (Get-PaletteItems)) {
+        $score = Find-Score $item.Label $Query
+        if ($score -ge 0) { [void]$scored.Add([pscustomobject]@{ Item = $item; Score = $score; Order = $order }) }
+        $order++
+    }
+    $rows = @($scored | Sort-Object @{ Expression = { $_.Score }; Descending = $true }, @{ Expression = { $_.Order }; Ascending = $true } | Select-Object -First 60)
+    $lb = $window.FindName('PaletteList')
+    $lb.Items.Clear()
+    foreach ($row in $rows) {
+        $it = $row.Item
+        $p = New-Object System.Windows.Controls.DockPanel
+        if ($it.Key) {
+            $k = New-Object System.Windows.Controls.TextBlock
+            $k.Text = $it.Key
+            $k.FontFamily = New-Object System.Windows.Media.FontFamily $script:FMono
+            $k.FontSize = 11
+            $k.Foreground = Br 'ink3'
+            $k.Margin = [System.Windows.Thickness]::new(12, 0, 0, 0)
+            [System.Windows.Controls.DockPanel]::SetDock($k, 'Right')
+            [void]$p.Children.Add($k)
+        }
+        $h = New-Object System.Windows.Controls.TextBlock
+        $h.Text = $it.Hint
+        $h.FontSize = 11.5
+        $h.Foreground = Br 'ink3'
+        $h.Margin = [System.Windows.Thickness]::new(12, 0, 2, 0)
+        [System.Windows.Controls.DockPanel]::SetDock($h, 'Right')
+        [void]$p.Children.Add($h)
+        $l = New-Object System.Windows.Controls.TextBlock
+        $l.Text = $it.Label
+        $l.FontSize = 13
+        $l.Foreground = Br 'ink'
+        $l.TextTrimming = 'CharacterEllipsis'
+        [void]$p.Children.Add($l)
+        $li = New-Object System.Windows.Controls.ListBoxItem
+        $li.Content = $p
+        $li.Tag = $it
+        [System.Windows.Automation.AutomationProperties]::SetName($li, ("{0}, {1}" -f $it.Label, $it.Hint))
+        $li.Add_MouseLeftButtonUp({
+            param($sel, $ev)
+            $window.FindName('PaletteList').SelectedItem = $sel
+            Invoke-PaletteItem
+            $ev.Handled = $true
+        })
+        [void]$lb.Items.Add($li)
+    }
+    if ($lb.Items.Count -gt 0) {
+        $lb.SelectedIndex = 0
+        $lb.ScrollIntoView($lb.SelectedItem)
+    }
+}
+
+function Show-Palette {
+    $window.FindName('Palette').Visibility = 'Visible'
+    $inp = $window.FindName('PaletteInput')
+    $inp.Text = ''
+    Update-Palette ''
+    [void]$inp.Focus()
+    [System.Windows.Input.Keyboard]::Focus($inp)
+}
+
+function Hide-Palette {
+    $window.FindName('Palette').Visibility = 'Collapsed'
+    [void]$script:SearchBox.Focus()
+}
+
+function Invoke-PaletteItem {
+    $lb = $window.FindName('PaletteList')
+    $li = $lb.SelectedItem
+    if (-not $li) { return }
+    $it = $li.Tag
+    Hide-Palette
+    $script:RecentItems = @($it) + @($script:RecentItems | Where-Object { $_.Label -ne $it.Label }) | Select-Object -First 6
+    switch ($it.Kind) {
+        'tab' {
+            Set-Nav $it.Id
+        }
+        'action' {
+            switch ($it.Id) {
+                'apply' { Invoke-Apply }
+                'safe' { Select-SafeFixes }
+                'undo' { Invoke-Undo }
+                'rescan' { Rescan-State }
+                'theme' { Set-Theme $(if ($script:Theme -eq 'Panel') { 'Paper' } else { 'Panel' }) }
+                'log' { Start-Process notepad.exe $script:LogPath }
+                'about' {
+                    $about = "A local build, no version number. $($script:Tweaks.Count) Windows changes and $($script:GameOptions.Count) per game. No telemetry leaves this PC.`r`n`r`nLog: $($script:LogPath)`r`nSettings: $($script:SettingsPath)"
+                    [void](Show-AppDialog -Title 'About' -Body $about -OkText 'Close' -Info)
+                }
+            }
+        }
+        'tweak' {
+            $script:SuppressSearch = $true
+            $script:SearchBox.Text = ''
+            $script:Search = ''
+            $script:SuppressSearch = $false
+            $script:SearchHint.Visibility = 'Visible'
+            Set-Nav $it.Cat
+            $c = $script:CardIndex[$it.Id]
+            if ($c) {
+                $c.BringIntoView()
+                Flash-Card $c
+            }
+        }
+    }
+}
+
+$window.FindName('PaletteInput').Add_TextChanged({ param($s, $e) Update-Palette $s.Text })
+$window.FindName('PaletteInput').Add_PreviewKeyDown({
+    param($s, $e)
+    $lb = $window.FindName('PaletteList')
+    if ($e.Key -eq [System.Windows.Input.Key]::Down) {
+        if ($lb.SelectedIndex -lt ($lb.Items.Count - 1)) { $lb.SelectedIndex++ }
+        $lb.ScrollIntoView($lb.SelectedItem)
+        $e.Handled = $true
+    } elseif ($e.Key -eq [System.Windows.Input.Key]::Up) {
+        if ($lb.SelectedIndex -gt 0) { $lb.SelectedIndex-- }
+        $lb.ScrollIntoView($lb.SelectedItem)
+        $e.Handled = $true
+    } elseif ($e.Key -eq [System.Windows.Input.Key]::Return -or $e.Key -eq [System.Windows.Input.Key]::Enter) {
+        Invoke-PaletteItem
+        $e.Handled = $true
+    } elseif ($e.Key -eq [System.Windows.Input.Key]::Escape) {
+        Hide-Palette
+        $e.Handled = $true
+    }
+})
+
+$window.Add_PreviewKeyDown({
+    param($s, $e)
+    $mods = [System.Windows.Input.Keyboard]::Modifiers
+    if ($script:ModalOpen) {
+        if ($e.Key -eq [System.Windows.Input.Key]::Escape) {
+            $script:DialogAnswer = $false
+            if ($script:DialogFrame) { $script:DialogFrame.Continue = $false }
+            $e.Handled = $true
+        }
+        return
+    }
+    if ($e.Key -eq 'K' -and ($mods -band [System.Windows.Input.ModifierKeys]::Control)) {
+        if ($window.FindName('Palette').Visibility -ne 'Visible') { Show-Palette }
+        $e.Handled = $true
+    } elseif ($e.Key -eq 'Enter' -and ($mods -band [System.Windows.Input.ModifierKeys]::Control) -and $window.FindName('Palette').Visibility -ne 'Visible') {
+        Invoke-Apply
+        $e.Handled = $true
+    } elseif ($e.Key -eq 'Escape') {
+        if ($window.FindName('Palette').Visibility -eq 'Visible') { Hide-Palette; $e.Handled = $true }
+        elseif ($window.FindName('Overlay').Visibility -eq 'Visible') {
+            $script:DialogAnswer = $false
+            if ($script:DialogFrame) { $script:DialogFrame.Continue = $false }
+            $e.Handled = $true
+        } elseif ($script:SearchBox.Text) {
+            $script:SearchBox.Text = ''
+            $e.Handled = $true
+        }
+    } elseif ($e.Key -eq 'F5') {
+        Rescan-State
+        $e.Handled = $true
+    }
+})
+
+$window.Add_Closing({
+    Save-Settings
+    $script:Closing = $true
+    Write-Log 'Window closed.'
+})
+
+
+if ($SmokeTest -or $SliderTest) {
+    $script:Games = @(Get-InstalledGames)
+    Build-GameTweaks
+    Write-Log ("Test mode game scan: {0} game(s)" -f $script:Games.Count)
+} else {
+    $script:GamesLoaded = $false
+    $window.Add_ContentRendered({
+        if ($script:GamesLoaded) { return }
+        $script:GamesLoaded = $true
+        $script:Status.Text = 'Looking for installed games...'
+        DoEvents
+        try {
+            $script:Games = @(Get-InstalledGames)
+            Build-GameTweaks
+            Write-Log ("Games found: {0} ({1})" -f $script:Games.Count, (($script:Games | ForEach-Object { $_.Name }) -join ', '))
+            Write-Log ("Counts: base {0}, game {1}, active {2}, options per game {3}" -f $script:Tweaks.Count, $script:GameTweaks.Count, $script:Active.Count, $script:GameOptions.Count)
+            if ($script:Filter -eq 'Games') { Show-Games }
+        } catch {
+            Write-Log ('Game scan failed: ' + $_.Exception.Message) 'error'
+        }
+        Update-Chrome
+        $window.Dispatcher.BeginInvoke([Action]{ $script:Scroll.ScrollToTop() }, [System.Windows.Threading.DispatcherPriority]::Background) | Out-Null
+        $script:Status.Text = 'Scan done. Tick the changes you want, then press Apply.'
+    })
+}
+
+$savedTab = Get-Setting 'Tab' 'All'
+if (-not $PSBoundParameters.ContainsKey('StartTab') -and $savedTab) { $StartTab = $savedTab }
+if ($StartTab -notin 'All', 'System', 'Privacy', 'Network', 'Games', 'Ping', 'Visual', 'Registry', 'Maintenance') { $StartTab = 'All' }
+Reset-DetectCache
+Set-Nav $StartTab
+Write-Log ("{0} tweaks ready. Log file: {1}" -f $script:Active.Count, $script:LogPath)
+
+if ($SearchTest) {
+    Set-Nav 'All'
+    $allCount = $script:ListPanel.Children.Count
+    $script:Search = 'dns'
+    Show-List
+    $hitCount = $script:ListPanel.Children.Count
+    $matches = @($script:Tweaks | Where-Object { $_.Name.ToLower().Contains('dns') -or $_.Desc.ToLower().Contains('dns') }).Count
+    $script:Search = 'zzzz-no-such-tweak'
+    Show-List
+    $zeroCount = $script:ListPanel.Children.Count
+    $script:Search = ''
+    Show-List
+    $fails = 0
+    if ($matches -eq 0) { Write-Host 'FAIL: no tweak matches dns'; $fails++ }
+    if ($hitCount -ge $allCount) { Write-Host ("FAIL: search did not narrow the list ({0} vs {1})" -f $hitCount, $allCount); $fails++ }
+    if ($zeroCount -ge $hitCount) { Write-Host ("FAIL: a missing term still shows {0} items" -f $zeroCount); $fails++ }
+    Write-Host ("SEARCH TEST all={0} dns={1} matches={2} none={3} fails={4}" -f $allCount, $hitCount, $matches, $zeroCount, $fails)
+    $window.Close()
+    exit $fails
+}
+
+if ($SliderTest) {
+    Set-Nav 'Games'
+    $fails = 0
+    $g = $script:Games | Select-Object -First 1
+    if (-not $g) { Write-Host 'FAIL: no games found to test'; exit 1 }
+    $sl = $script:GameSliders[$g.Id]
+    if (-not $sl) { Write-Host 'FAIL: no slider was built for the first game'; exit 1 }
+    $checks = $script:GameChecks[$g.Id]
+
+    $sl.Value = 75
+    $wantOn = 0
+    foreach ($opt in $script:GameOptions) {
+        $cb = $checks[$opt.Id]
+        if (-not $cb -or -not $cb.IsEnabled) { continue }
+        $want = ([int]$opt.Level -le 75)
+        if ($want) { $wantOn++ }
+        if ([bool]$cb.IsChecked -ne $want) { Write-Host ("FAIL: at 75, {0} is {1}" -f $opt.Id, $cb.IsChecked); $fails++ }
+    }
+    if ($wantOn -eq 0) { Write-Host 'FAIL: 75 ticked nothing'; $fails++ }
+
+    $at75 = "$($script:BtnApply.Content)"
+    $at75Label = $script:GameSelLabels[$g.Id].Text
+    $stateOn = @($script:GameTweaks | Where-Object { $_.Game.Id -eq $g.Id -and $script:State[$_.Id] }).Count
+    Write-Host ("DEBUG at75: state={0} btn='{1}' label='{2}' sliders={3}" -f $stateOn, $at75, $at75Label, $script:GameSliders.Count)
+
+    if ($at75 -notmatch 'Apply (\d+) change') {
+        Write-Host "FAIL: apply button has no count: $at75"
+        $fails++
+    } elseif ([int]$Matches[1] -lt $wantOn) {
+        Write-Host ("FAIL: apply count {0} is below the {1} ticked boxes" -f $Matches[1], $wantOn)
+        $fails++
+    }
+    if ($at75Label -eq 'off') {
+        Write-Host 'FAIL: the label still says off at 75'
+        $fails++
+    }
+
+    $sl.Value = 100
+    foreach ($opt in $script:GameOptions) {
+        $cb = $checks[$opt.Id]
+        if ($cb -and $cb.IsEnabled -and -not $cb.IsChecked) { Write-Host ("FAIL: at 100, {0} is off" -f $opt.Id); $fails++ }
+    }
+    $sl.Value = 0
+    foreach ($opt in $script:GameOptions) {
+        $cb = $checks[$opt.Id]
+        if ($cb -and $cb.IsEnabled -and $cb.IsChecked) { Write-Host ("FAIL: at 0, {0} is on" -f $opt.Id); $fails++ }
+    }
+
+    Write-Host ("SLIDER TEST game='{0}' ticked75={1} apply75='{2}' label75='{3}' fails={4}" -f $g.Name, $wantOn, $at75, $at75Label, $fails)
+    $window.Close()
+    exit $fails
+}
+
+if ($SmokeTest) {
+    foreach ($f in 'System', 'Privacy', 'Network', 'Ping', 'Visual', 'Registry', 'Maintenance', 'Games') { Set-Nav $f }
+    Set-Nav 'All'
+    $appliedCount = @($script:Active | Where-Object { $script:Applied[$_.Id] }).Count
+    Show-Palette
+    Update-Palette 'dns'
+    $palCount = $window.FindName('PaletteList').Items.Count
+    Update-Palette 'Go to ping lab'
+    Invoke-PaletteItem
+    $palNav = $script:Filter
+    Set-Nav 'All'
+    Write-Host ("SMOKE OK: {0} cards, {1} applied, {2} log lines, palette {3}, palette run {4}." -f $script:ListPanel.Children.Count, $appliedCount, ($script:LogBox.Text -split "`n").Count, $palCount, $palNav)
+    $window.Close()
+    exit 0
+}
+$script:Status.Text = 'Scan done. Tick the changes you want, then press Apply.'
+[void]$window.ShowDialog()
