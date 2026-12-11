@@ -120,7 +120,7 @@ In PowerShell on Windows 10 or 11. Make sure the tab is PowerShell, not Command 
 as one line:
 
 ```powershell
-iex (irm https://raw.githubusercontent.com/iipremiumbuildii-prog/jordans-pc-optimizer/main/PcOptimizer.ps1)
+$j=irm https://raw.githubusercontent.com/iipremiumbuildii-prog/jordans-pc-optimizer/main/PcOptimizer.ps1;iex $j
 ```
 
 Windows asks for administrator rights. The app opens, and your terminal comes back. If you

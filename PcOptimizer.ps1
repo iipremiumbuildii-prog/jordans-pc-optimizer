@@ -25,6 +25,8 @@ $script:AppText = $null
 $script:TempRunFile = $null
 $script:KeepTempFile = $false
 if ($script:InMemory) {
+    # The short one-liner passes the downloaded text in $j. iex does not set Definition.
+    if (-not $script:AppText -and $j -is [string] -and $j.Length -gt 1000 -and $j.Contains('Jordans PC Optimizer')) { $script:AppText = $j }
     $definition = $MyInvocation.MyCommand.Definition
     if ($definition -and $definition.Length -gt 1000 -and $definition.Contains('Jordans PC Optimizer')) { $script:AppText = $definition }
 } else {
