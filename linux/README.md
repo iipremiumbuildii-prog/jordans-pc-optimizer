@@ -1,10 +1,11 @@
 # Jordans Linux Optimizer
 
-A small command-line tool for Linux. It turns off GNOME privacy settings and systemd reporting
-services, keeps the old values, and can put them back. It is separate from the Windows app and the
-macOS tool in this repository.
+A small command-line tool for Linux. It changes GNOME privacy and desktop settings and turns off
+systemd reporting services, keeps the old values, and can put them back. It is separate from the
+Windows app and the macOS tool in this repository.
 
-It downloads nothing and sends nothing. It removes no packages and deletes no files.
+It downloads nothing and sends nothing. It removes no packages. The temp-file setting lets GNOME
+delete old temporary files; the script deletes nothing itself.
 
 ## Requirements
 
@@ -13,7 +14,7 @@ It downloads nothing and sends nothing. It removes no packages and deletes no fi
 - A normal user account; the script asks for `sudo` only when it changes a service
 - `gsettings` from the GNOME desktop
 
-On KDE, Xfce or another desktop, the four GNOME groups are skipped. The service groups still run.
+On KDE, Xfce or another desktop, the GNOME groups are skipped. The service groups still run.
 On a distribution without those services, the service group is skipped.
 
 ## Run
@@ -51,6 +52,13 @@ when you have read the list below.
 | GNOME recent files | Recent files are not remembered. Existing recent-file data is not deleted. |
 | GNOME search providers | External search providers are off. Local search still works. |
 | GNOME lock screen notifications | Notification text is hidden on the lock screen. |
+| GNOME animations and hot corner | Desktop animations off. The top-left hot corner off. |
+| GNOME clock and battery | Seconds and the weekday are shown in the clock. The battery percentage is shown. |
+| GNOME sound effects | Event sounds and input feedback sounds off. |
+| GNOME file manager | Hidden files shown. Folders sort first. |
+| GNOME touchpad | Tap to click on. Natural scroll off. |
+| GNOME lock screen security | The lock screen stays on. |
+| GNOME temp file cleanup | GNOME removes old temporary files. |
 | Crash reporting services | `apport`, `whoopsie` and ABRT are stopped and disabled when they are installed and can be disabled. |
 | Login news | The Ubuntu `motd-news` timer is stopped and disabled. |
 
@@ -69,7 +77,8 @@ The saved file stays after Undo. Run Apply again and it keeps the first saved va
 
 - The script refuses to run as root. Run it as your normal user. It calls `sudo` only for
   `systemctl`.
-- It removes no packages, deletes no files, and changes no browser settings.
+- It removes no packages and deletes no files itself. The temp-file setting enables GNOME's normal
+  cleanup of old temporary files. It changes no browser settings.
 - It uses no network. The `curl` line above is a download that you start. The script itself does
   not download anything.
 - GNOME settings apply to the user who runs the script.
@@ -81,12 +90,13 @@ The saved file stays after Undo. Run Apply again and it keeps the first saved va
 ## Not covered
 
 These are left to the desktop or the distribution: KDE Plasma, Xfce and Cinnamon settings, package
-manager telemetry, browser telemetry, firewall rules, app removal, and file cleanup. They need a
-different tool for each desktop or distribution.
+manager telemetry, browser telemetry, firewall rules, app removal, and deeper file cleanup. They
+need a different tool for each desktop or distribution.
 
 ## Checks
 
 The script passes `bash -n`. Its logic was run on a non-Linux host with simulated `gsettings` and
 `systemctl` commands: apply, status, a second apply, Undo, a KDE session that skips only the GNOME
-groups, and restore of a unit that was enabled but not running. It has not yet been run on a real
-Linux desktop. If a group shows `failed`, send the output, your distribution and your desktop.
+groups, and restore of a unit that was enabled but not running. That run covers all 18 GNOME
+settings. It has not yet been run on a real Linux desktop. If a group shows `failed`, send the
+output, your distribution and your desktop.

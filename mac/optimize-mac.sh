@@ -1,6 +1,6 @@
 #!/bin/bash
 # Jordans Mac Optimizer
-# Reversible macOS privacy and cleanup settings.
+# Reversible macOS privacy, Finder, Dock and system settings.
 # This file is ASCII only. It downloads nothing and sends nothing.
 #
 # Usage:
@@ -15,7 +15,7 @@ set -u
 
 STATE_DIR="$HOME/.jordans-mac-optimizer"
 STATE_FILE="$STATE_DIR/backup.tsv"
-TWEAK_GROUPS="ads safari dock crash analytics dsstore"
+TWEAK_GROUPS="ads safari dock finder text window screenshots crash analytics dsstore timemachine guest"
 SAFARI_PLIST="$HOME/Library/Containers/com.apple.Safari/Data/Library/Preferences/com.apple.Safari.plist"
 SYSTEM_PLIST="/Library/Application Support/CrashReporter/DiagnosticMessagesHistory.plist"
 
@@ -57,10 +57,16 @@ group_title() {
   case "$1" in
     ads) say "Apple personalized ads" ;;
     safari) say "Safari search and download privacy" ;;
-    dock) say "Recent apps in the Dock" ;;
+    dock) say "Dock behaviour" ;;
+    finder) say "Finder" ;;
+    text) say "Text, keyboard and save dialogs" ;;
+    window) say "Window and Quick Look motion" ;;
+    screenshots) say "Screenshots and Look Up" ;;
     crash) say "Crash Reporter dialogs" ;;
     analytics) say "Mac analytics and app developer sharing" ;;
     dsstore) say "DS_Store files on network and USB drives" ;;
+    timemachine) say "Time Machine prompts" ;;
+    guest) say "Guest user" ;;
   esac
 }
 
@@ -75,10 +81,52 @@ group_keys() {
         'com.apple.Safari|UniversalSearchEnabled|bool|0' \
         'com.apple.Safari|SearchProviderSuggestions|bool|0' \
         'com.apple.Safari|PreloadTopHit|bool|0' \
-        'com.apple.Safari|AutoOpenSafeDownloads|bool|0'
+        'com.apple.Safari|AutoOpenSafeDownloads|bool|0' \
+        'com.apple.Safari|ShowFullURLInSmartSearchField|bool|1'
       ;;
     dock)
-      printf '%s\n' 'com.apple.dock|show-recents|bool|0'
+      printf '%s\n' \
+        'com.apple.dock|show-recents|bool|0' \
+        'com.apple.dock|autohide|bool|1' \
+        'com.apple.dock|autohide-delay|float|0' \
+        'com.apple.dock|launchanim|bool|0' \
+        'com.apple.dock|minimize-to-application|bool|1' \
+        'com.apple.dock|mineffect|string|scale' \
+        'com.apple.dock|mru-spaces|bool|0' \
+        'com.apple.dock|expose-animation-duration|float|0'
+      ;;
+    finder)
+      printf '%s\n' \
+        'com.apple.finder|AppleShowAllFiles|bool|1' \
+        'com.apple.finder|ShowPathbar|bool|1' \
+        'com.apple.finder|ShowStatusBar|bool|1' \
+        'com.apple.finder|_FXSortFoldersFirst|bool|1' \
+        'com.apple.finder|ShowRecentTags|bool|0'
+      ;;
+    text)
+      printf '%s\n' \
+        'NSGlobalDomain|NSAutomaticCapitalizationEnabled|bool|0' \
+        'NSGlobalDomain|NSAutomaticDashSubstitutionEnabled|bool|0' \
+        'NSGlobalDomain|NSAutomaticPeriodSubstitutionEnabled|bool|0' \
+        'NSGlobalDomain|NSAutomaticQuoteSubstitutionEnabled|bool|0' \
+        'NSGlobalDomain|NSAutomaticSpellingCorrectionEnabled|bool|0' \
+        'NSGlobalDomain|AppleShowAllExtensions|bool|1' \
+        'NSGlobalDomain|NSNavPanelExpandedStateForSaveMode|bool|1' \
+        'NSGlobalDomain|NSNavPanelExpandedStateForSaveMode2|bool|1' \
+        'NSGlobalDomain|PMPrintingExpandedStateForPrint|bool|1' \
+        'NSGlobalDomain|PMPrintingExpandedStateForPrint2|bool|1'
+      ;;
+    window)
+      printf '%s\n' \
+        'NSGlobalDomain|NSAutomaticWindowAnimationsEnabled|bool|0' \
+        'NSGlobalDomain|NSWindowResizeTime|float|0' \
+        'NSGlobalDomain|QLPanelAnimationDuration|float|0'
+      ;;
+    screenshots)
+      printf '%s\n' \
+        'com.apple.screencapture|disable-shadow|bool|1' \
+        'com.apple.screencapture|show-thumbnail|bool|0' \
+        'com.apple.lookup.shared|LookupSuggestionsDisabled|bool|1'
       ;;
     crash)
       printf '%s\n' 'com.apple.CrashReporter|DialogType|string|none'
@@ -92,6 +140,12 @@ group_keys() {
       printf '%s\n' \
         'com.apple.desktopservices|DSDontWriteNetworkStores|bool|1' \
         'com.apple.desktopservices|DSDontWriteUSBStores|bool|1'
+      ;;
+    timemachine)
+      printf '%s\n' 'com.apple.TimeMachine|DoNotOfferNewDisksForBackup|bool|1'
+      ;;
+    guest)
+      printf '%s\n' '/Library/Preferences/com.apple.loginwindow|GuestEnabled|bool|0'
       ;;
   esac
 }
@@ -173,16 +227,25 @@ restore_key() {
 
 write_key() {
   local domain=$1 key=$2 vtype=$3 want=$4 b
-  if [ "$vtype" = "string" ]; then
-    run_defaults write "$domain" "$key" -string "$want"
-  else
-    if [ "$want" = "1" ]; then
-      b=true
-    else
-      b=false
-    fi
-    run_defaults write "$domain" "$key" -bool "$b"
-  fi
+  case "$vtype" in
+    string)
+      run_defaults write "$domain" "$key" -string "$want"
+      ;;
+    float)
+      run_defaults write "$domain" "$key" -float "$want"
+      ;;
+    integer)
+      run_defaults write "$domain" "$key" -int "$want"
+      ;;
+    *)
+      if [ "$want" = "1" ]; then
+        b=true
+      else
+        b=false
+      fi
+      run_defaults write "$domain" "$key" -bool "$b"
+      ;;
+  esac
 }
 
 group_active() {
@@ -289,6 +352,9 @@ apply_all() {
     done < <(printf '%s\n' "$keys")
     if [ "$id" = "analytics" ] && [ "$ok" -eq 1 ]; then
       sudo chmod 644 "$SYSTEM_PLIST" >/dev/null 2>&1 || true
+    fi
+    if [ "$id" = "guest" ] && [ "$ok" -eq 1 ]; then
+      sudo chmod 644 "/Library/Preferences/com.apple.loginwindow.plist" >/dev/null 2>&1 || true
     fi
     if [ "$ok" -eq 1 ]; then
       say "${GREEN}ok${RESET}"

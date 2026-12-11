@@ -36,8 +36,8 @@ the copy, run the same `install.ps1 -Uninstall` from that folder.
 ## macOS
 
 The Windows app does not run on macOS. This repository also has a separate command-line tool for
-macOS: `mac/optimize-mac.sh`. It changes six groups of privacy and cleanup settings, keeps the old
-values, and can put them back. It downloads nothing and sends nothing.
+macOS: `mac/optimize-mac.sh`. It changes 12 groups of privacy, Finder, Dock and system settings,
+keeps the old values, and can put them back. It downloads nothing and sends nothing.
 
 It needs macOS 11 or later, Terminal, and an administrator account. The Safari settings also need
 Full Disk Access for your terminal, and Safari must be closed. Without both, the tool skips the
@@ -59,15 +59,16 @@ bash optimize-mac.sh --apply --yes
 bash optimize-mac.sh --undo --yes
 ```
 
-The script asks for your password once for the two system analytics settings. It stores the old
-values in `~/.jordans-mac-optimizer/backup.tsv`. The full list, the undo rules and the safety notes
-are in [mac/README.md](mac/README.md).
+The script asks for your password once for the system settings: analytics and the guest user. It
+stores the old values in `~/.jordans-mac-optimizer/backup.tsv`. The full list, the undo rules and
+the safety notes are in [mac/README.md](mac/README.md).
 
 ## Linux
 
 The Windows app does not run on Linux. This repository also has a separate command-line tool for
-Linux: `linux/optimize-linux.sh`. It turns off GNOME privacy settings and systemd reporting
-services, keeps the old values, and can put them back. It downloads nothing and sends nothing.
+Linux: `linux/optimize-linux.sh`. It changes GNOME privacy and desktop settings and turns off
+systemd reporting services, keeps the old values, and can put them back. It downloads nothing and
+sends nothing.
 
 It uses a GNOME session for the desktop settings and systemd for the service settings. It skips a
 part that is missing. On KDE, Xfce or another desktop, the GNOME groups are skipped and the service

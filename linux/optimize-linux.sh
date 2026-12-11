@@ -1,6 +1,6 @@
 #!/bin/bash
 # Jordans Linux Optimizer
-# Reversible GNOME privacy settings and systemd reporting-service toggles.
+# Reversible GNOME privacy and desktop settings and systemd reporting-service toggles.
 # This file is ASCII only. It downloads nothing and sends nothing.
 #
 # Usage:
@@ -15,7 +15,7 @@ set -u
 
 STATE_DIR="$HOME/.jordans-linux-optimizer"
 STATE_FILE="$STATE_DIR/backup.tsv"
-TWEAK_GROUPS="gnome-usage gnome-recent gnome-search gnome-lock crash-reports login-news"
+TWEAK_GROUPS="gnome-usage gnome-recent gnome-search gnome-lock gnome-effects gnome-clock gnome-sound gnome-files gnome-touchpad gnome-lock-security gnome-cleanup crash-reports login-news"
 
 if [ -t 1 ] && [ "${TERM:-}" != "dumb" ]; then
   BOLD=$(printf '\033[1m')
@@ -58,6 +58,13 @@ group_title() {
     gnome-recent) say "GNOME recent files" ;;
     gnome-search) say "GNOME search providers" ;;
     gnome-lock) say "GNOME lock screen notifications" ;;
+    gnome-effects) say "GNOME animations and hot corner" ;;
+    gnome-clock) say "GNOME clock and battery" ;;
+    gnome-sound) say "GNOME sound effects" ;;
+    gnome-files) say "GNOME file manager" ;;
+    gnome-touchpad) say "GNOME touchpad" ;;
+    gnome-lock-security) say "GNOME lock screen security" ;;
+    gnome-cleanup) say "GNOME temp file cleanup" ;;
     crash-reports) say "Crash reporting services" ;;
     login-news) say "Login news" ;;
   esac
@@ -78,6 +85,38 @@ group_keys() {
       ;;
     gnome-lock)
       printf '%s\n' 'org.gnome.desktop.notifications|show-in-lock-screen|false'
+      ;;
+    gnome-effects)
+      printf '%s\n' \
+        'org.gnome.desktop.interface|enable-animations|false' \
+        'org.gnome.shell|enable-hot-corners|false'
+      ;;
+    gnome-clock)
+      printf '%s\n' \
+        'org.gnome.desktop.interface|clock-show-seconds|true' \
+        'org.gnome.desktop.interface|clock-show-weekday|true' \
+        'org.gnome.desktop.interface|show-battery-percentage|true'
+      ;;
+    gnome-sound)
+      printf '%s\n' \
+        'org.gnome.desktop.sound|event-sounds|false' \
+        'org.gnome.desktop.sound|input-feedback-sounds|false'
+      ;;
+    gnome-files)
+      printf '%s\n' \
+        'org.gnome.nautilus.preferences|show-hidden-files|true' \
+        'org.gnome.nautilus.preferences|sort-directories-first|true'
+      ;;
+    gnome-touchpad)
+      printf '%s\n' \
+        'org.gnome.desktop.peripherals.touchpad|tap-to-click|true' \
+        'org.gnome.desktop.peripherals.touchpad|natural-scroll|false'
+      ;;
+    gnome-lock-security)
+      printf '%s\n' 'org.gnome.desktop.screensaver|lock-enabled|true'
+      ;;
+    gnome-cleanup)
+      printf '%s\n' 'org.gnome.desktop.privacy|remove-old-temp-files|true'
       ;;
   esac
 }

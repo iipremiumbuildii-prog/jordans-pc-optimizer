@@ -1,7 +1,8 @@
 # Jordans Mac Optimizer
 
-A small command-line tool for macOS. It turns off six groups of privacy and cleanup settings and
-can put the old values back. It is separate from the Windows app in the repository root.
+A small command-line tool for macOS. It changes 12 groups of privacy, Finder, Dock and system
+settings and can put the old values back. It is separate from the Windows app in the repository
+root.
 
 It downloads nothing and sends nothing. It changes only the settings listed below.
 
@@ -56,15 +57,21 @@ why. The other groups still run.
 | Group | Settings after apply |
 |---|---|
 | Apple personalized ads | Personalized ads off. |
-| Safari search and download privacy | Search suggestions off. Safari Suggestions off. Search engine suggestions off. Top hit not preloaded. Downloaded files do not open by themselves. |
-| Recent apps in the Dock | Recent applications are not shown in the Dock. |
+| Safari search and download privacy | Search suggestions off. Safari Suggestions off. Search engine suggestions off. Top hit not preloaded. Downloaded files do not open by themselves. The full website address is shown in the search field. |
+| Dock behaviour | Recent apps hidden. The Dock hides itself, with no delay. No launch animation. Minimize into the app icon. Scale minimize effect. Spaces do not reorder by use. |
+| Finder | Hidden files, the path bar and the status bar are shown. Folders sort first. Recent tags are hidden. |
+| Text, keyboard and save dialogs | Auto-capitalization, dash, period and quote substitution, and spelling correction are off. File extensions are shown. Save and print dialogs open expanded. |
+| Window and Quick Look motion | Window animations are off. Window resize and Quick Look happen at once. |
+| Screenshots and Look Up | Screenshot shadow off. The capture thumbnail is hidden. Look Up suggestions are off. |
 | Crash Reporter dialogs | The "application quit unexpectedly" dialog is hidden. Crash logs are still written. |
 | Mac analytics and app developer sharing | Automatic analytics submission off. Sharing with app developers off. |
-| DS_Store files | No `.DS_Store` files on network volumes and USB drives. Existing files are not deleted. |
+| DS_Store files | No new `.DS_Store` files on network volumes and USB drives. Existing files are not deleted. |
+| Time Machine prompts | New disks do not prompt to become a backup disk. |
+| Guest user | The guest login is off. |
 
 Quit Safari before you run Apply. If Safari is open, or your terminal has no Full Disk Access, the
 script skips the Safari group and says why. Reopen Safari after the change. The script restarts the
-Dock and Finder for you.
+Dock and Finder for you. Some text and window changes show in apps that you open again.
 
 ## Undo
 
@@ -82,9 +89,9 @@ The saved file stays after Undo. Run Apply again and it keeps the first saved va
 
 ## Safety
 
-- The script refuses to run as root. Run it as your normal user. It calls `sudo` only for the two
-  analytics settings.
-- It changes only the preference files above. After the analytics write it makes that file
+- The script refuses to run as root. Run it as your normal user. It calls `sudo` only for the
+  system settings: analytics and the guest user.
+- It changes only the preference files above. After the system writes it makes those files
   readable, so status can show the true value. It does not remove apps, delete files, change Siri,
   change Spotlight indexing, turn off Gatekeeper or change System Integrity Protection.
 - It uses no network. The `curl` line above is a download that you start. The script itself does
@@ -101,5 +108,6 @@ Protection, notification permissions, and app removal.
 
 The script passes `bash -n`. Its logic was run on a non-Mac host with a simulated `defaults`
 command: apply, status, a second apply, Undo, and restore of values that existed before the first
-apply. The simulated run also checked that a missing Safari file skips only the Safari group. It has
-not yet been run on a real Mac. If a group shows `failed`, send the output and the macOS version.
+apply. That run covers all 43 settings. The simulated run also checked that a missing Safari file
+skips only the Safari group. It has not yet been run on a real Mac. If a group shows `failed`, send
+the output and the macOS version.
