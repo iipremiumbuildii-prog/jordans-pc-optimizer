@@ -116,6 +116,7 @@ it. Ctrl+Enter applies the ticked changes. F5 rescans. Esc clears the search or 
 | All changes | every Windows change, grouped, with a count per group |
 | System | power plan, Game DVR, Game Mode, hiberfil, Fast Startup, MMCSS game task, mouse acceleration, GPU scheduling |
 | Privacy | telemetry, ad ID, Start suggestions, location, Copilot, Recall, lock screen ads, Defender samples, reporting tasks |
+| Debloat | remove installed Store apps, 38 settings from Win11Debloat and WinUtil: ads, AI, taskbar, Explorer, updates, Edge and Brave, one-way removals |
 | Network | Cloudflare DNS and DoH, QoS reserve, TCP tuning, LLMNR, Teredo, low-latency NIC, IP renew, full reset |
 | Games | one page per installed game, with real cover art, a speed slider and 9 Windows options |
 | Ping lab | six targets, ten pings, jitter and loss, sparkline per target, DNS race, MTU find and apply, trace route |
@@ -123,7 +124,7 @@ it. Ctrl+Enter applies the ticked changes. F5 rescans. Esc clears the search or 
 | Registry | shutdown wait, app timeouts, NTFS last access and 8.3 names, long paths, icon cache, MPO, timer requests |
 | Maintenance | flush DNS, temp files, recycle bin, standby purge, shader caches, dumps, SSD trim, restore point |
 
-101 Windows changes. With 15 games found that is 236 tick boxes.
+139 Windows changes. With 15 games found that is 274 tick boxes. The Debloat tab also lists every installed app from the Win11Debloat and WinUtil removal lists.
 
 ## Games
 
@@ -149,6 +150,33 @@ nine options, lightest first:
 9. Run as administrator (100)
 
 These are Windows settings. The graphics options inside a game are not touched.
+
+## Debloat
+
+One panel lists every app that is installed on this PC and appears in the Win11Debloat or WinUtil
+removal lists, 163 app IDs in total. Tick apps and press **Remove**. The app asks once, then
+removes each app for your user and for new users. Removal is permanent and cannot be undone
+offline. **Tick safe apps** selects the ones both tools mark as safe. The Store can install an app
+again, but that needs a download.
+
+The rest of the tab is grouped settings taken from both tools:
+
+- Ads and suggestions: notifications, Microsoft 365 promo, Start Recommended, All Apps, the phone
+  panel, the Settings home page, desktop Spotlight, Find My Device.
+- AI: Copilot in Edge, Gemini in Chrome, Paint and Notepad AI, the AI Fabric service, and a
+  one-way removal of the Windows AI apps and Recall.
+- Start and taskbar: left align, hide search, never combine, End Task, last active click, the older
+  Start layout.
+- Explorer: hidden files, Home, Gallery and OneDrive entries, snap layouts, Storage Sense, network
+  in Modern Standby.
+- Updates and system: update ASAP, device companion apps, firmware apps at boot, reserved storage,
+  svchost splitting, automatic BitLocker, IPv4 preference.
+- Vendor apps: Edge debloat, Brave debloat.
+- Big removals: Edge and OneDrive, one-way, with a note about what stops working.
+
+Most cards detect and undo like every other setting. The one-way cards say **Run now** and cannot
+be undone offline. WinUtil's install list, winget and Chocolatey entries and its Adobe hosts-file
+download are not included, because this app downloads nothing.
 
 ## Ping lab
 
@@ -184,7 +212,8 @@ redraw every colour; your ticks and window position stay.
 
 ## Safety
 
-- Every change has Apply and Undo. Undo restores Windows defaults.
+- Every setting has Apply and Undo. Undo restores Windows defaults.
+- The Debloat removals are one-way: removed apps, Edge, OneDrive and Windows AI cannot be put back offline. The app asks first and says so in the card.
 - A restore point before a batch is on by default. If System Restore is off, the log says the point
   was skipped.
 - Select safe skips every experimental item and every game option.
@@ -195,8 +224,12 @@ redraw every colour; your ticks and window position stay.
 
 ## What it does not do
 
-No process killer, driver updater, software updater, debloat removal, disk treemap, bcdedit timer
-edits, MSI-mode edits or interrupt-affinity edits. Those need a benchmark per PC and a recovery plan.
+No process killer, driver updater, software updater, disk treemap, bcdedit timer edits, MSI-mode
+edits or interrupt-affinity edits. Those need a benchmark per PC and a recovery plan.
+
+The Debloat tab does not install apps or run WinUtil's install list, its winget or Chocolatey
+entries, or anything that downloads a file. It covers the removal lists and the debloat settings
+from both tools. WinUtil's Adobe hosts-file block is left out because it downloads a hosts file.
 
 ## Developer checks
 

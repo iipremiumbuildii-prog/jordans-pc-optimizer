@@ -72,6 +72,10 @@ $script:LogPath = Join-Path $script:LogDir ('optimizer-{0}.log' -f (Get-Date -Fo
 $script:State = @{}      # checkbox state, id -> bool
 $script:Search = ''
 $script:DetectCache = @{}   # tweak id -> applied (true/false)
+$script:DebloatAppsCache = $null
+$script:DebloatChecks = @()
+$script:DebloatCount = $null
+$script:DebloatRemove = $null
 $script:AllTasks = $null
 $script:MpExclusions = @()
 $script:QosPolicies = @()
@@ -148,6 +152,32 @@ function Set-Svc {
     }
 }
 
+function Test-RegSpec {
+    param($r)
+    $v = Get-RegValue $r.Path $r.Name
+    if ($null -eq $v) { return $false }
+    return ([string]$v -eq [string]$r.Value)
+}
+
+function Test-RegSpecList {
+    param($Specs)
+    foreach ($r in @($Specs)) { if (-not (Test-RegSpec $r)) { return $false } }
+    return $true
+}
+
+function Set-RegSpec {
+    param($r)
+    $kind = if ($r.Kind) { $r.Kind } else { 'DWord' }
+    Set-RegValue -Path $r.Path -Name $r.Name -Value $r.Value -Kind $kind
+}
+
+function Reset-RegSpec {
+    param($r)
+    $kind = if ($r.Kind) { $r.Kind } else { 'DWord' }
+    if ($null -eq $r.Original -or "$($r.Original)" -eq '<RemoveEntry>') { Remove-RegValue $r.Path $r.Name }
+    else { Set-RegValue -Path $r.Path -Name $r.Name -Value $r.Original -Kind $kind }
+}
+
 function DoEvents {
     try { [System.Windows.Forms.Application]::DoEvents() } catch { }
 }
@@ -164,10 +194,17 @@ function New-Tweak {
         [switch]$Exp,
         [switch]$OneShot,
         [string]$Note = '',
+        [string]$Group = '',
+        $Reg = $null,
         [scriptblock]$Detect,
         [scriptblock]$Apply,
         [scriptblock]$Undo
     )
+    if ($Reg -and -not $Detect) {
+        $Detect = { param($t) Test-RegSpecList $t.Reg }
+        $Apply = { param($t) foreach ($r in $t.Reg) { Set-RegSpec $r } }
+        $Undo = { param($t) foreach ($r in $t.Reg) { Reset-RegSpec $r } }
+    }
     [pscustomobject]@{
         Id      = $Id
         Name    = $Name
@@ -177,10 +214,26 @@ function New-Tweak {
         Exp     = [bool]$Exp
         OneShot = [bool]$OneShot
         Note    = $Note
+        Group   = $Group
+        Reg     = $Reg
         Detect  = $Detect
         Apply   = $Apply
         Undo    = $Undo
     }
+}
+
+function New-RegTweak {
+    param(
+        [Parameter(Mandatory)][string]$Id,
+        [Parameter(Mandatory)][string]$Name,
+        [Parameter(Mandatory)][string]$Group,
+        [Parameter(Mandatory)][string]$Desc,
+        [string]$Risk = 'Low',
+        [switch]$Exp,
+        [string]$Note = '',
+        [array]$Reg
+    )
+    New-Tweak -Id $Id -Name $Name -Cat 'Debloat' -Group $Group -Desc $Desc -Risk $Risk -Exp:$Exp -Note $Note -Reg $Reg
 }
 
 # ---------------------------------------------------------------- startup prefetch
@@ -361,6 +414,173 @@ $script:GameScan = $null
 if (-not $SelfTest) { Start-DetectPrefetch; Start-GameScan }
 
 # ---------------------------------------------------------------- the tweaks
+
+$script:DebloatAppList = @(
+    @{ Id = 'Microsoft.3DBuilder'; Safe = $true; Name = '3D Builder' }
+    @{ Id = 'Microsoft.Microsoft3DViewer'; Safe = $true; Name = '3D Viewer' }
+    @{ Id = 'Microsoft.Print3D'; Safe = $true; Name = '3D Viewer' }
+    @{ Id = 'ACGMediaPlayer'; Safe = $true; Name = 'ACG Media Player' }
+    @{ Id = 'ActiproSoftwareLLC'; Safe = $true; Name = 'Actipro Software LLC' }
+    @{ Id = 'AdobeSystemsIncorporated.AdobePhotoshopExpress'; Safe = $true; Name = 'Adobe Photoshop Express' }
+    @{ Id = 'Microsoft.Windows.AIHub'; Safe = $true; Name = 'AI Hub' }
+    @{ Id = 'Amazon.com.Amazon'; Safe = $true; Name = 'Amazon' }
+    @{ Id = 'Asphalt8Airborne'; Safe = $true; Name = 'Asphalt 8 Airborne' }
+    @{ Id = 'AutodeskSketchBook'; Safe = $true; Name = 'Autodesk Sketch Book' }
+    @{ Id = 'Microsoft.BingFinance'; Safe = $true; Name = 'Bing Finance' }
+    @{ Id = 'Microsoft.BingFoodAndDrink'; Safe = $true; Name = 'Bing Food & Drink' }
+    @{ Id = 'Microsoft.BingHealthAndFitness'; Safe = $true; Name = 'Bing Health & Fitness' }
+    @{ Id = 'Microsoft.BingSports'; Safe = $true; Name = 'Bing Sports' }
+    @{ Id = 'Microsoft.BingTranslator'; Safe = $true; Name = 'Bing Translator' }
+    @{ Id = 'Microsoft.BingTravel'; Safe = $true; Name = 'Bing Travel' }
+    @{ Id = 'king.com.BubbleWitch3Saga'; Safe = $true; Name = 'Bubble Witch 3 Saga' }
+    @{ Id = 'CaesarsSlotsFreeCasino'; Safe = $true; Name = 'Caesars Slots Free Casino' }
+    @{ Id = 'king.com.CandyCrushSaga'; Safe = $true; Name = 'Candy Crush Saga' }
+    @{ Id = 'king.com.CandyCrushSodaSaga'; Safe = $true; Name = 'Candy Crush Soda Saga' }
+    @{ Id = 'Clipchamp.Clipchamp'; Safe = $true; Name = 'Clipchamp' }
+    @{ Id = 'Microsoft.WindowsAlarms'; Safe = $true; Name = 'Clock' }
+    @{ Id = 'COOKINGFEVER'; Safe = $true; Name = 'COOKINGFEVER' }
+    @{ Id = 'Microsoft.Copilot'; Safe = $true; Name = 'Copilot' }
+    @{ Id = 'Microsoft.549981C3F5F10'; Safe = $true; Name = 'Cortana' }
+    @{ Id = 'CyberLinkMediaSuiteEssentials'; Safe = $true; Name = 'Cyber Link Media Suite Essentials' }
+    @{ Id = 'Microsoft.Windows.DevHome'; Safe = $true; Name = 'Dev Home' }
+    @{ Id = 'DisneyMagicKingdoms'; Safe = $true; Name = 'Disney Magic Kingdoms' }
+    @{ Id = 'Disney.37853FC22B2CE'; Safe = $true; Name = 'Disney.37853FC22B2CE' }
+    @{ Id = 'DrawboardPDF'; Safe = $true; Name = 'Drawboard PDF' }
+    @{ Id = 'Duolingo-LearnLanguagesforFree'; Safe = $true; Name = 'Duolingo-Learn Languagesfor Free' }
+    @{ Id = 'FACEBOOK.FACEBOOK'; Safe = $true; Name = 'FACEBOOK' }
+    @{ Id = 'MicrosoftCorporationII.MicrosoftFamily'; Safe = $true; Name = 'Family' }
+    @{ Id = 'FarmVille2CountryEscape'; Safe = $true; Name = 'Farm Ville 2 Country Escape' }
+    @{ Id = 'Microsoft.WindowsFeedbackHub'; Safe = $true; Name = 'Feedback Hub' }
+    @{ Id = 'Flipboard'; Safe = $true; Name = 'Flipboard' }
+    @{ Id = 'HiddenCity'; Safe = $true; Name = 'Hidden City' }
+    @{ Id = 'HULULLC.HULUPLUS'; Safe = $true; Name = 'HULUPLUS' }
+    @{ Id = 'iHeartRadio'; Safe = $true; Name = 'i Heart Radio' }
+    @{ Id = 'Facebook.Instagram'; Safe = $true; Name = 'Instagram' }
+    @{ Id = 'Microsoft.MicrosoftJournal'; Safe = $true; Name = 'Journal' }
+    @{ Id = 'LinkedInforWindows'; Safe = $true; Name = 'Linked Infor Windows' }
+    @{ Id = 'Sidia.LiveWallpaper'; Safe = $true; Name = 'Live Wallpaper' }
+    @{ Id = 'Microsoft.WindowsMaps'; Safe = $true; Name = 'Maps' }
+    @{ Id = 'MarchofEmpires'; Safe = $true; Name = 'Marchof Empires' }
+    @{ Id = 'Microsoft.Messaging'; Safe = $true; Name = 'Messaging' }
+    @{ Id = 'Microsoft.MicrosoftOfficeHub'; Safe = $true; Name = 'Microsoft 365' }
+    @{ Id = 'MSTeams'; Safe = $true; Name = 'Microsoft Teams' }
+    @{ Id = 'Microsoft.MixedReality.Portal'; Safe = $true; Name = 'Mixed Reality Portal' }
+    @{ Id = 'Microsoft.OneConnect'; Safe = $true; Name = 'Mobile Plans' }
+    @{ Id = 'Microsoft.ZuneVideo'; Safe = $true; Name = 'Movies & TV' }
+    @{ Id = '4DF9E0F8.Netflix'; Safe = $true; Name = 'Netflix' }
+    @{ Id = 'Microsoft.NetworkSpeedTest'; Safe = $true; Name = 'Network Speed Test' }
+    @{ Id = 'Microsoft.BingNews'; Safe = $true; Name = 'News' }
+    @{ Id = 'NYTCrossword'; Safe = $true; Name = 'NYTCrossword' }
+    @{ Id = 'OneCalendar'; Safe = $true; Name = 'One Calendar' }
+    @{ Id = 'Microsoft.Office.OneNote'; Safe = $true; Name = 'OneNote' }
+    @{ Id = 'PandoraMediaInc'; Safe = $true; Name = 'Pandora Media Inc' }
+    @{ Id = 'Microsoft.MicrosoftPCManager'; Safe = $true; Name = 'PC Manager' }
+    @{ Id = 'Microsoft.PCManager'; Safe = $true; Name = 'PC Manager' }
+    @{ Id = 'Microsoft.People'; Safe = $true; Name = 'People' }
+    @{ Id = 'PhototasticCollage'; Safe = $true; Name = 'Phototastic Collage' }
+    @{ Id = 'PicsArt-PhotoStudio'; Safe = $true; Name = 'Pics Art-Photo Studio' }
+    @{ Id = 'PolarrPhotoEditorAcademicEdition'; Safe = $true; Name = 'Polarr Photo Editor Academic Edition' }
+    @{ Id = 'Microsoft.PowerAutomateDesktop'; Safe = $true; Name = 'Power Automate' }
+    @{ Id = 'Microsoft.MicrosoftPowerBIForWindows'; Safe = $true; Name = 'Power BI' }
+    @{ Id = 'AmazonVideo.PrimeVideo'; Safe = $true; Name = 'Prime Video' }
+    @{ Id = 'MicrosoftCorporationII.QuickAssist'; Safe = $true; Name = 'Quick Assist' }
+    @{ Id = 'flaregamesGmbH.RoyalRevolt'; Safe = $true; Name = 'Royal Revolt' }
+    @{ Id = 'Microsoft.SkypeApp'; Safe = $true; Name = 'Skype' }
+    @{ Id = 'SlingTV'; Safe = $true; Name = 'Sling TV' }
+    @{ Id = 'Microsoft.MicrosoftSolitaireCollection'; Safe = $true; Name = 'Solitaire Collection' }
+    @{ Id = 'Microsoft.WindowsSoundRecorder'; Safe = $true; Name = 'Sound Recorder' }
+    @{ Id = 'SpotifyAB.SpotifyMusic'; Safe = $true; Name = 'Spotify Music' }
+    @{ Id = 'Microsoft.MicrosoftStickyNotes'; Safe = $true; Name = 'Sticky Notes' }
+    @{ Id = 'Microsoft.Office.Sway'; Safe = $true; Name = 'Sway' }
+    @{ Id = 'MicrosoftTeams'; Safe = $true; Name = 'Teams (classic)' }
+    @{ Id = 'BytedancePte.Ltd.TikTok'; Safe = $true; Name = 'Tik Tok' }
+    @{ Id = 'Microsoft.Getstarted'; Safe = $true; Name = 'Tips' }
+    @{ Id = 'Microsoft.Todos'; Safe = $true; Name = 'To Do' }
+    @{ Id = 'TuneInRadio'; Safe = $true; Name = 'Tune In Radio' }
+    @{ Id = 'Microsoft.BingWeather'; Safe = $true; Name = 'Weather' }
+    @{ Id = 'WinZipUniversal'; Safe = $true; Name = 'Win Zip Universal' }
+    @{ Id = 'Microsoft.windowscommunicationsapps'; Safe = $true; Name = 'windowscommunicationsapps' }
+    @{ Id = 'Microsoft.XboxApp'; Safe = $true; Name = 'Xbox' }
+    @{ Id = 'XP9CXNGPPJ97XX'; Safe = $true; Name = 'XP9CXNGPPJ97XX' }
+    @{ Id = 'AcerIncorporated.AcerCareCenterS'; Safe = $false; Name = 'Acer Care Center S' }
+    @{ Id = 'AcerIncorporated.AcerRegistration'; Safe = $false; Name = 'Acer Registration' }
+    @{ Id = 'B9ECED6F.ASUSPCAssistant'; Safe = $false; Name = 'ASUSPCAssistant' }
+    @{ Id = 'Microsoft.BingSearch'; Safe = $false; Name = 'Bing Search' }
+    @{ Id = 'SAMSUNGELECTRONICSCO.LTD.Bixby'; Safe = $false; Name = 'Bixby' }
+    @{ Id = '9426MICRO-STARINTERNATION.BusinessCenter'; Safe = $false; Name = 'Business Center' }
+    @{ Id = 'Microsoft.WindowsCalculator'; Safe = $false; Name = 'Calculator' }
+    @{ Id = 'Microsoft.WindowsCamera'; Safe = $false; Name = 'Camera' }
+    @{ Id = 'DellInc.DellDigitalDelivery'; Safe = $false; Name = 'Dell Digital Delivery' }
+    @{ Id = 'DellInc.DellMobileConnect'; Safe = $false; Name = 'Dell Mobile Connect' }
+    @{ Id = 'DellInc.DellSupportAssistforPCs'; Safe = $false; Name = 'Dell Support Assistfor PCs' }
+    @{ Id = 'Microsoft.GetHelp'; Safe = $false; Name = 'Get Help' }
+    @{ Id = 'B9ECED6F.Glidex'; Safe = $false; Name = 'Glidex' }
+    @{ Id = 'AD2F1837.HPAIExperienceCenter'; Safe = $false; Name = 'HPAIExperience Center' }
+    @{ Id = 'AD2F1837.HPConnectedMusic'; Safe = $false; Name = 'HPConnected Music' }
+    @{ Id = 'AD2F1837.HPConnectedPhotopoweredbySnapfish'; Safe = $false; Name = 'HPConnected Photopoweredby Snapfish' }
+    @{ Id = 'AD2F1837.HPDesktopSupportUtilities'; Safe = $false; Name = 'HPDesktop Support Utilities' }
+    @{ Id = 'AD2F1837.HPEasyClean'; Safe = $false; Name = 'HPEasy Clean' }
+    @{ Id = 'AD2F1837.HPFileViewer'; Safe = $false; Name = 'HPFile Viewer' }
+    @{ Id = 'AD2F1837.HPJumpStarts'; Safe = $false; Name = 'HPJump Starts' }
+    @{ Id = 'AD2F1837.HPPCHardwareDiagnosticsWindows'; Safe = $false; Name = 'HPPCHardware Diagnostics Windows' }
+    @{ Id = 'AD2F1837.HPPowerManager'; Safe = $false; Name = 'HPPower Manager' }
+    @{ Id = 'AD2F1837.HPPrinterControl'; Safe = $false; Name = 'HPPrinter Control' }
+    @{ Id = 'AD2F1837.HPPrivacySettings'; Safe = $false; Name = 'HPPrivacy Settings' }
+    @{ Id = 'AD2F1837.HPQuickDrop'; Safe = $false; Name = 'HPQuick Drop' }
+    @{ Id = 'AD2F1837.HPQuickTouch'; Safe = $false; Name = 'HPQuick Touch' }
+    @{ Id = 'AD2F1837.HPRegistration'; Safe = $false; Name = 'HPRegistration' }
+    @{ Id = 'AD2F1837.HPSupportAssistant'; Safe = $false; Name = 'HPSupport Assistant' }
+    @{ Id = 'AD2F1837.HPSureShieldAI'; Safe = $false; Name = 'HPSure Shield AI' }
+    @{ Id = 'AD2F1837.HPSystemInformation'; Safe = $false; Name = 'HPSystem Information' }
+    @{ Id = 'AD2F1837.HPWelcome'; Safe = $false; Name = 'HPWelcome' }
+    @{ Id = 'AD2F1837.HPWorkWell'; Safe = $false; Name = 'HPWork Well' }
+    @{ Id = 'E046963F.LenovoCompanion'; Safe = $false; Name = 'Lenovo Companion' }
+    @{ Id = 'LenovoCompanyLimited.LenovoVantageService'; Safe = $false; Name = 'Lenovo Vantage Service' }
+    @{ Id = 'LGElectronics.LGMonitorApp'; Safe = $false; Name = 'LGMonitor App' }
+    @{ Id = 'Microsoft.M365Companions'; Safe = $false; Name = 'M 365 Companions' }
+    @{ Id = 'Microsoft.ZuneMusic'; Safe = $false; Name = 'Media Player' }
+    @{ Id = 'Microsoft.Edge'; Safe = $false; Name = 'Microsoft Edge' }
+    @{ Id = 'MicrosoftWindows.CrossDevice'; Safe = $false; Name = 'Mobile Devices' }
+    @{ Id = '9426MICRO-STARINTERNATION.MSICenter'; Safe = $false; Name = 'MSICenter' }
+    @{ Id = 'Microsoft.MSPaint'; Safe = $false; Name = 'MSPaint' }
+    @{ Id = 'SAMSUNGELECTRONICSCoLtd.MultiControl'; Safe = $false; Name = 'Multi Control' }
+    @{ Id = 'AD2F1837.myHP'; Safe = $false; Name = 'my HP' }
+    @{ Id = 'Microsoft.WindowsNotepad'; Safe = $false; Name = 'Notepad' }
+    @{ Id = 'AD2F1837.OMENCommandCenter'; Safe = $false; Name = 'OMENCommand Center' }
+    @{ Id = 'Microsoft.OneDrive'; Safe = $false; Name = 'One Drive' }
+    @{ Id = 'Microsoft.OutlookForWindows'; Safe = $false; Name = 'Outlook for Windows' }
+    @{ Id = 'Microsoft.Paint'; Safe = $false; Name = 'Paint' }
+    @{ Id = 'SAMSUNGELECTRONICSCO.LTD.PCGallery'; Safe = $false; Name = 'PCGallery' }
+    @{ Id = 'SAMSUNGELECTRONICSCO.LTD.PENUP'; Safe = $false; Name = 'PENUP' }
+    @{ Id = 'Microsoft.YourPhone'; Safe = $false; Name = 'Phone Link' }
+    @{ Id = 'Microsoft.Windows.Photos'; Safe = $false; Name = 'Photos' }
+    @{ Id = 'Microsoft.RemoteDesktop'; Safe = $false; Name = 'Remote Desktop' }
+    @{ Id = 'SAMSUNGELECTRONICSCoLtd.SamsungFlux'; Safe = $false; Name = 'Samsung Flux' }
+    @{ Id = 'SAMSUNGELECTRONICSCoLtd.SamsungNotes'; Safe = $false; Name = 'Samsung Notes' }
+    @{ Id = 'SAMSUNGELECTRONICSCoLtd.SamsungQuickShare'; Safe = $false; Name = 'Samsung Quick Share' }
+    @{ Id = 'SAMSUNGELECTRONICSCO.LTD.SamsungScreenRecording'; Safe = $false; Name = 'Samsung Screen Recording' }
+    @{ Id = 'SAMSUNGELECTRONICSCO.LTD.SamsungStudio'; Safe = $false; Name = 'Samsung Studio' }
+    @{ Id = 'SAMSUNGELECTRONICSCO.LTD.SamsungWelcome'; Safe = $false; Name = 'Samsung Welcome' }
+    @{ Id = 'B9ECED6F.ScreenPadMaster'; Safe = $false; Name = 'Screen Pad Master' }
+    @{ Id = 'SAMSUNGELECTRONICSCoLtd.SecondScreen'; Safe = $false; Name = 'Second Screen' }
+    @{ Id = 'E0469640.SmartAppearance'; Safe = $false; Name = 'Smart Appearance' }
+    @{ Id = 'SAMSUNGELECTRONICSCO.LTD.SmartThingsWindows'; Safe = $false; Name = 'Smart Things Windows' }
+    @{ Id = 'Microsoft.ScreenSketch'; Safe = $false; Name = 'Snipping Tool' }
+    @{ Id = 'Microsoft.StartExperiencesApp'; Safe = $false; Name = 'Start Experiences App' }
+    @{ Id = 'Microsoft.SurfaceHub'; Safe = $false; Name = 'Surface Hub' }
+    @{ Id = 'Microsoft.WindowsTerminal'; Safe = $false; Name = 'Terminal' }
+    @{ Id = 'Microsoft.Whiteboard'; Safe = $false; Name = 'Whiteboard' }
+    @{ Id = 'Microsoft.WidgetsPlatformRuntime'; Safe = $false; Name = 'Widgets Platform Runtime' }
+    @{ Id = 'MicrosoftCorporationII.Windows365'; Safe = $false; Name = 'Windows 365' }
+    @{ Id = 'Microsoft.GamingApp'; Safe = $false; Name = 'Xbox App' }
+    @{ Id = 'Microsoft.XboxGamingOverlay'; Safe = $false; Name = 'Xbox Game Bar' }
+    @{ Id = 'Microsoft.XboxGameOverlay'; Safe = $false; Name = 'Xbox Game Overlay' }
+    @{ Id = 'Microsoft.XboxIdentityProvider'; Safe = $false; Name = 'Xbox Identity Provider' }
+    @{ Id = 'Microsoft.XboxSpeechToTextOverlay'; Safe = $false; Name = 'Xbox Speech To Text Overlay' }
+    @{ Id = 'Microsoft.Xbox.TCUI'; Safe = $false; Name = 'Xbox TCUI' }
+    @{ Id = 'XPFFTQ037JWMHS'; Safe = $false; Name = 'XPFFTQ037JWMHS' }
+)
+# 163 apps, 86 marked safe
 
 $script:Tweaks = @(
 
@@ -1366,6 +1586,270 @@ public class MemUtil {
         Get-ChildItem -LiteralPath $p -Filter 'thumbcache*' -Force -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
         Write-Log 'Icon and thumbnail cache cleared. Restart Explorer to see it.'
     }
+
+    # ---------------- Debloat (Win11Debloat + WinUtil) ----------------
+
+    New-RegTweak -Id 'debloat-notifications' -Name 'Turn off notifications and the calendar flyout' -Group 'Ads and suggestions' -Risk 'Medium' -Desc 'Stops app and system toasts, including the calendar panel. The Action Center stops showing new items.' -Note 'Alarms and some app alerts are silent too.' -Reg @(
+        @{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\PushNotifications'; Name = 'ToastEnabled'; Value = 0; Original = 1 }
+        @{ Path = 'HKCU:\Software\Policies\Microsoft\Windows\Explorer'; Name = 'DisableNotificationCenter'; Value = 1 }
+    )
+
+    New-RegTweak -Id 'debloat-365-ads' -Name 'Remove Microsoft 365 ads from Settings' -Group 'Ads and suggestions' -Desc 'Stops the Microsoft 365 promotion card on the Settings home page.' -Reg @(
+        @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent'; Name = 'DisableConsumerAccountStateContent'; Value = 1 }
+    )
+
+    New-RegTweak -Id 'debloat-start-recommended' -Name 'Hide the Recommended section in Start' -Group 'Ads and suggestions' -Desc 'Removes the block of suggested apps and files under the pinned tiles.' -Note 'Windows Spotlight on the lock screen may stop as a side effect.' -Reg @(
+        @{ Path = 'HKCU:\SOFTWARE\Policies\Microsoft\Windows\Explorer'; Name = 'HideRecommendedSection'; Value = 1 }
+    )
+
+    New-RegTweak -Id 'debloat-start-allapps' -Name 'Hide the All Apps list in Start' -Group 'Ads and suggestions' -Risk 'Medium' -Desc 'Removes the All Apps button and list from the Start menu. Search still finds installed apps.' -Note 'This is an unusual layout. Undo puts the list back.' -Reg @(
+        @{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer'; Name = 'NoStartMenuMorePrograms'; Value = 1 }
+    )
+
+    New-RegTweak -Id 'debloat-start-phone' -Name 'Remove the phone from Start' -Group 'Ads and suggestions' -Desc 'Hides the Phone Link device panel in the Start menu.' -Reg @(
+        @{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Start\Companions\Microsoft.YourPhone_8wekyb3d8bbwe'; Name = 'IsEnabled'; Value = 0 }
+    )
+
+    New-RegTweak -Id 'debloat-settings-home' -Name 'Hide the Settings home page' -Group 'Ads and suggestions' -Desc 'Settings opens on the System page instead of the home page with its promo cards.' -Reg @(
+        @{ Path = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer'; Name = 'SettingsPageVisibility'; Value = 'hide:home'; Kind = 'String' }
+    )
+
+    New-RegTweak -Id 'debloat-desktop-spotlight' -Name 'Turn off Windows Spotlight on the desktop' -Group 'Ads and suggestions' -Desc 'Stops the rotating desktop pictures and the Learn about this picture icon.' -Reg @(
+        @{ Path = 'HKCU:\Software\Policies\Microsoft\Windows\CloudContent'; Name = 'DisableSpotlightCollectionOnDesktop'; Value = 1 }
+        @{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel'; Name = '{2cc5ca98-6485-489a-920e-b3e88a6ccce3}'; Value = 1 }
+    )
+
+    New-RegTweak -Id 'debloat-find-my-device' -Name 'Turn off Find My Device' -Group 'Ads and suggestions' -Risk 'Medium' -Desc 'Stops Windows from using your account and location to find this PC.' -Note 'The Find My Device website can no longer locate it.' -Reg @(
+        @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\FindMyDevice'; Name = 'AllowFindMyDevice'; Value = 0 }
+    )
+
+    New-RegTweak -Id 'debloat-edge-ai' -Name 'Turn off AI in Microsoft Edge' -Group 'AI' -Desc 'Removes the Copilot sidebar, page context, AI history search, AI themes and the built-in AI APIs.' -Note 'Edge keeps working. Some AI buttons disappear.' -Reg @(
+        @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'; Name = 'CopilotCDPPageContext'; Value = 0 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'; Name = 'CopilotPageContext'; Value = 0 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'; Name = 'HubsSidebarEnabled'; Value = 0 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'; Name = 'Microsoft365CopilotChatIconEnabled'; Value = 0 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'; Name = 'EdgeEntraCopilotPageContext'; Value = 0 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'; Name = 'EdgeHistoryAISearchEnabled'; Value = 0 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'; Name = 'ComposeInlineEnabled'; Value = 0 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'; Name = 'GenAILocalFoundationalModelSettings'; Value = 1 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'; Name = 'NewTabPageBingChatEnabled'; Value = 0 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'; Name = 'BuiltInAIAPIsEnabled'; Value = 0 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'; Name = 'AIGenThemesEnabled'; Value = 0 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'; Name = 'ShareBrowsingHistoryWithCopilotSearchAllowed'; Value = 0 }
+    )
+
+    New-RegTweak -Id 'debloat-chrome-ai' -Name 'Turn off AI in Google Chrome' -Group 'AI' -Desc 'Switches off Gemini, Help me write, AI themes, tab compare and the other Chrome AI features.' -Note 'Chrome keeps working. Some menu items disappear.' -Reg @(
+        @{ Path = 'HKLM:\SOFTWARE\Policies\Google\Chrome'; Name = 'AIModeSettings'; Value = 1 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\Google\Chrome'; Name = 'AutofillPredictionSettings'; Value = 2 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\Google\Chrome'; Name = 'ChromeSuggestionsSettings'; Value = 1 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\Google\Chrome'; Name = 'CreateThemesSettings'; Value = 2 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\Google\Chrome'; Name = 'DevToolsGenAiSettings'; Value = 2 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\Google\Chrome'; Name = 'FindAndFillWithGeminiSettings'; Value = 2 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\Google\Chrome'; Name = 'GeminiSettings'; Value = 1 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\Google\Chrome'; Name = 'GeminiSparkSettings'; Value = 1 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\Google\Chrome'; Name = 'GenAILocalFoundationalModelSettings'; Value = 1 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\Google\Chrome'; Name = 'HelpMeWriteSettings'; Value = 2 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\Google\Chrome'; Name = 'HistorySearchSettings'; Value = 2 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\Google\Chrome'; Name = 'SearchContentSharingSettings'; Value = 1 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\Google\Chrome'; Name = 'SmartTabSharingSettings'; Value = 1 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\Google\Chrome'; Name = 'TabCompareSettings'; Value = 2 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\Google\Chrome'; Name = 'ThirdPartyAiChatSettings'; Value = 1 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\Google\Chrome'; Name = 'VoiceTypingSettings'; Value = 2 }
+    )
+
+    New-RegTweak -Id 'debloat-paint-ai' -Name 'Turn off AI in Paint' -Group 'AI' -Desc 'Removes Cocreator, generative fill, image creator, generative erase and background removal.' -Reg @(
+        @{ Path = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Paint'; Name = 'DisableCocreator'; Value = 1 }
+        @{ Path = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Paint'; Name = 'DisableGenerativeFill'; Value = 1 }
+        @{ Path = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Paint'; Name = 'DisableImageCreator'; Value = 1 }
+        @{ Path = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Paint'; Name = 'DisableGenerativeErase'; Value = 1 }
+        @{ Path = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Paint'; Name = 'DisableRemoveBackground'; Value = 1 }
+    )
+
+    New-RegTweak -Id 'debloat-notepad-ai' -Name 'Turn off AI in Notepad' -Group 'AI' -Desc 'Removes the AI writing tools from Notepad.' -Reg @(
+        @{ Path = 'HKLM:\SOFTWARE\Policies\WindowsNotepad'; Name = 'DisableAIFeatures'; Value = 1 }
+    )
+
+    New-Tweak -Id 'debloat-ai-service' -Name 'Stop the AI Fabric service from starting' -Cat 'Debloat' -Group 'AI' -Risk 'Medium' -Desc 'Sets the Windows AI Fabric service to Manual so it does not start with Windows.' -Note 'Some new AI features stop working. Windows can still start it on demand.' -Detect {
+        $s = Get-Service -Name 'WSAIFabricSvc' -ErrorAction SilentlyContinue
+        $s -and $s.StartType -eq 'Manual'
+    } -Apply {
+        Set-Svc 'WSAIFabricSvc' 'Manual' -Stop
+        Write-Log 'WSAIFabricSvc set to Manual.'
+    } -Undo {
+        Set-Svc 'WSAIFabricSvc' 'Automatic'
+    }
+
+    New-Tweak -Id 'debloat-windows-ai' -Name 'Remove Windows AI apps and turn off Recall' -Cat 'Debloat' -Group 'AI' -Risk 'High' -Exp -OneShot -Desc 'Removes the Copilot app and the Windows AI hub, disables the AI Fabric service, and turns off the optional Recall feature.' -Note 'This cannot be undone offline. Windows Update can bring back some AI parts.' -Apply {
+        foreach ($name in 'MicrosoftWindows.Client.CoreAI', 'Microsoft.Windows.AIHub') {
+            try {
+                $p = @(Get-AppxPackage -Name $name -ErrorAction SilentlyContinue)
+                foreach ($one in $p) { Remove-AppxPackage -Package $one.PackageFullName -ErrorAction SilentlyContinue }
+            } catch { }
+        }
+        try {
+            $p = @(Get-AppxPackage -AllUsers '*Copilot*' -ErrorAction SilentlyContinue)
+            foreach ($one in $p) { Remove-AppxPackage -Package $one.PackageFullName -AllUsers -ErrorAction SilentlyContinue }
+        } catch { }
+        try { Set-Svc 'WSAIFabricSvc' 'Disabled' -Stop } catch { }
+        try { Disable-WindowsOptionalFeature -FeatureName Recall -Online -NoRestart -ErrorAction SilentlyContinue | Out-Null } catch { }
+        Write-Log 'Windows AI apps, the AI service and Recall are off.'
+    }
+
+    New-RegTweak -Id 'debloat-taskbar-left' -Name 'Align the taskbar to the left' -Group 'Start and taskbar' -Desc 'Moves the Start button and app icons to the left edge of the taskbar.' -Note 'A layout choice, not a privacy change.' -Reg @(
+        @{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'; Name = 'TaskbarAl'; Value = 0; Original = 1 }
+    )
+
+    New-RegTweak -Id 'debloat-hide-search' -Name 'Hide the search box from the taskbar' -Group 'Start and taskbar' -Desc 'Removes the search box from the taskbar. Win+S still opens search.' -Reg @(
+        @{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Search'; Name = 'SearchboxTaskbarMode'; Value = 0; Original = 2 }
+    )
+
+    New-RegTweak -Id 'debloat-combine-never' -Name 'Never combine taskbar buttons' -Group 'Start and taskbar' -Desc 'Shows every window as its own taskbar button with a label.' -Reg @(
+        @{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'; Name = 'TaskbarGlomLevel'; Value = 2; Original = 0 }
+    )
+
+    New-RegTweak -Id 'debloat-end-task' -Name 'Add End Task to the taskbar right-click menu' -Group 'Start and taskbar' -Desc 'Lets you close a program from its taskbar button, even when the window is stuck.' -Reg @(
+        @{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\TaskbarDeveloperSettings'; Name = 'TaskbarEndTask'; Value = 1 }
+    )
+
+    New-RegTweak -Id 'debloat-last-active' -Name 'Click a taskbar group to focus the last window' -Group 'Start and taskbar' -Desc 'One click on a grouped taskbar button goes to the last active window instead of opening a list.' -Reg @(
+        @{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'; Name = 'LastActiveClick'; Value = 1 }
+    )
+
+    New-RegTweak -Id 'debloat-old-start' -Name 'Restore the older Start menu layout' -Group 'Start and taskbar' -Risk 'Medium' -Desc 'Turns on the feature flag for the Start menu layout that came before the 25H2 rollout.' -Note 'This does nothing on builds without that flag.' -Reg @(
+        @{ Path = 'HKLM:\SYSTEM\ControlSet001\Control\FeatureManagement\Overrides\8\3036241548'; Name = 'EnabledState'; Value = 1 }
+    )
+
+    New-RegTweak -Id 'debloat-hidden-files' -Name 'Show hidden files and folders' -Group 'Explorer' -Risk 'Medium' -Desc 'Makes hidden files and folders visible in File Explorer.' -Note 'System files are still hidden. Remove this when you finish looking.' -Reg @(
+        @{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'; Name = 'Hidden'; Value = 1; Original = 2 }
+    )
+
+    New-RegTweak -Id 'debloat-hide-home' -Name 'Hide Home from the Explorer sidebar' -Group 'Explorer' -Desc 'Removes the Home entry from the File Explorer navigation pane.' -Reg @(
+        @{ Path = 'HKCU:\Software\Classes\CLSID\{f874310e-b6b7-47dc-bc84-b9e6b38f5903}'; Name = 'System.IsPinnedToNameSpaceTree'; Value = 0; Original = 1 }
+    )
+
+    New-RegTweak -Id 'debloat-hide-gallery' -Name 'Hide Gallery from the Explorer sidebar' -Group 'Explorer' -Desc 'Removes the Gallery entry from the File Explorer navigation pane.' -Reg @(
+        @{ Path = 'HKCU:\Software\Classes\CLSID\{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}'; Name = 'System.IsPinnedToNameSpaceTree'; Value = 0; Original = 1 }
+    )
+
+    New-RegTweak -Id 'debloat-hide-onedrive' -Name 'Hide OneDrive from the Explorer sidebar' -Group 'Explorer' -Desc 'Removes the OneDrive entry from the navigation pane. The OneDrive folder and sync are not changed.' -Reg @(
+        @{ Path = 'HKCU:\Software\Classes\CLSID\{018D5C66-4533-4307-9B53-224DE2ED1FE6}'; Name = 'System.IsPinnedToNameSpaceTree'; Value = 0; Original = 1 }
+    )
+
+    New-RegTweak -Id 'debloat-snap-off' -Name 'Turn off window snapping and Snap layouts' -Group 'Explorer' -Risk 'Low' -Desc 'Stops windows from snapping to edges and the layout flyout from appearing.' -Reg @(
+        @{ Path = 'HKCU:\Control Panel\Desktop'; Name = 'WindowArrangementActive'; Value = '0'; Kind = 'String'; Original = '1' }
+        @{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'; Name = 'SnapAssist'; Value = 0; Original = 1 }
+        @{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'; Name = 'EnableSnapBar'; Value = 0; Original = 1 }
+        @{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'; Name = 'EnableSnapAssistFlyout'; Value = 0; Original = 1 }
+    )
+
+    New-RegTweak -Id 'debloat-storage-sense' -Name 'Turn off Storage Sense' -Group 'Explorer' -Desc 'Stops Windows from deleting temporary files automatically.' -Note 'You then clear temp files yourself with the Maintenance tab.' -Reg @(
+        @{ Path = 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\StorageSense\Parameters\StoragePolicy'; Name = '01'; Value = 0; Original = 1 }
+    )
+
+    New-RegTweak -Id 'debloat-modern-standby' -Name 'Turn off network in Modern Standby' -Group 'Explorer' -Risk 'Medium' -Desc 'Stops Windows from keeping the network alive while the PC sleeps.' -Note 'Downloads and remote access stop during sleep.' -Reg @(
+        @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Power\PowerSettings\f15576e8-98b7-4186-b944-eafa664402d9'; Name = 'ACSettingIndex'; Value = 0 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Power\PowerSettings\f15576e8-98b7-4186-b944-eafa664402d9'; Name = 'DCSettingIndex'; Value = 0 }
+    )
+
+    New-RegTweak -Id 'debloat-update-asap' -Name 'Stop getting updates as soon as they are ready' -Group 'Updates and system' -Desc 'Turns off the continuous innovation option for Windows Update.' -Reg @(
+        @{ Path = 'HKLM:\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings'; Name = 'IsContinuousInnovationOptedIn'; Value = 0; Original = 1 }
+    )
+
+    New-RegTweak -Id 'debloat-device-apps' -Name 'Block device companion app installs' -Group 'Updates and system' -Desc 'Stops Windows from downloading the vendor app when you plug in a device, and stops vendor co-installers during driver setup.' -Reg @(
+        @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Device Metadata'; Name = 'PreventDeviceMetadataFromNetwork'; Value = 1 }
+        @{ Path = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Device Installer'; Name = 'DisableCoInstallers'; Value = 1; Original = 0 }
+    )
+
+    New-RegTweak -Id 'debloat-wpbt' -Name 'Block firmware apps that run at boot' -Group 'Updates and system' -Risk 'Medium' -Desc 'Stops the Windows Platform Binary Table from running vendor programs before Windows starts.' -Note 'Some vendor anti-theft tools stop working.' -Reg @(
+        @{ Path = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager'; Name = 'DisableWpbtExecution'; Value = 1 }
+    )
+
+    New-Tweak -Id 'debloat-reserved-storage' -Name 'Turn off reserved storage' -Cat 'Debloat' -Group 'Updates and system' -Risk 'Medium' -OneShot -Desc 'Releases the 7 to 10 GB that Windows keeps for updates and temporary files.' -Note 'Feature updates can need that space back. Run the same Windows command to turn it on.' -Apply {
+        $out = & dism.exe /Online /Set-ReservedStorageState /State:Disabled 2>&1
+        $out | ForEach-Object { Write-Log "  $_" }
+        if ($LASTEXITCODE -ne 0) { throw 'DISM could not change reserved storage.' }
+    }
+
+    New-Tweak -Id 'debloat-svchost' -Name 'Stop svchost.exe from splitting' -Cat 'Debloat' -Group 'Updates and system' -Risk 'Medium' -Desc 'Keeps service hosts in fewer processes. This can lower memory use on PCs with 12 GB or less.' -Note 'Xbox services can be affected. Restart Windows to see the change.' -Detect {
+        $v = Get-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control' 'SvcHostSplitThresholdInKB'
+        $v -and ([int64]$v -gt 16777216)
+    } -Apply {
+        $mem = (Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).TotalPhysicalMemory
+        $kb = [int64][math]::Ceiling($mem / 1KB)
+        Set-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control' 'SvcHostSplitThresholdInKB' $kb 'DWord'
+        Write-Log ("SvcHostSplitThresholdInKB set to {0} KB." -f $kb)
+    } -Undo {
+        Set-RegValue 'HKLM:\SYSTEM\CurrentControlSet\Control' 'SvcHostSplitThresholdInKB' 3670016 'DWord'
+    }
+
+    New-RegTweak -Id 'debloat-bitlocker-auto' -Name 'Stop automatic BitLocker encryption' -Group 'Updates and system' -Risk 'High' -Desc 'Stops Windows from encrypting new drives automatically when you sign in with a Microsoft account.' -Note 'Existing encrypted drives stay encrypted. Most people should leave automatic encryption on.' -Reg @(
+        @{ Path = 'HKLM:\SYSTEM\CurrentControlSet\Control\BitLocker'; Name = 'PreventDeviceEncryption'; Value = 1 }
+    )
+
+    New-RegTweak -Id 'debloat-ipv4-preferred' -Name 'Prefer IPv4 over IPv6' -Group 'Updates and system' -Risk 'Medium' -Desc 'Lowers the IPv6 preference instead of disabling it. Some home networks open pages faster.' -Note 'IPv6 still works for addresses that need it.' -Reg @(
+        @{ Path = 'HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters'; Name = 'DisabledComponents'; Value = 32; Original = 0 }
+    )
+
+    New-RegTweak -Id 'debloat-edge-debloat' -Name 'Debloat Microsoft Edge' -Group 'Vendor apps' -Desc 'Turns off the first-run tour, desktop shortcut, shopping assistant, rewards, sponsored top sites, personalization reports and the AI sidebar.' -Note 'Some settings are managed by policy and cannot be changed in Edge.' -Reg @(
+        @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\EdgeUpdate'; Name = 'CreateDesktopShortcutDefault'; Value = 0 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'; Name = 'PersonalizationReportingEnabled'; Value = 0 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'; Name = 'ShowRecommendationsEnabled'; Value = 0 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'; Name = 'HideFirstRunExperience'; Value = 1 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'; Name = 'UserFeedbackAllowed'; Value = 0 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'; Name = 'ConfigureDoNotTrack'; Value = 1 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'; Name = 'AlternateErrorPagesEnabled'; Value = 0 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'; Name = 'EdgeCollectionsEnabled'; Value = 0 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'; Name = 'EdgeShoppingAssistantEnabled'; Value = 0 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'; Name = 'MicrosoftEdgeInsiderPromotionEnabled'; Value = 0 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'; Name = 'ShowMicrosoftRewards'; Value = 0 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'; Name = 'WebWidgetAllowed'; Value = 0 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'; Name = 'DiagnosticData'; Value = 0 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'; Name = 'EdgeAssetDeliveryServiceEnabled'; Value = 0 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'; Name = 'WalletDonationEnabled'; Value = 0 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'; Name = 'DefaultBrowserSettingsCampaignEnabled'; Value = 0 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'; Name = 'NewTabPageContentEnabled'; Value = 0 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'; Name = 'NewTabPageHideDefaultTopSites'; Value = 1 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'; Name = 'TabServicesEnabled'; Value = 0 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'; Name = 'DefaultBrowserSettingEnabled'; Value = 0 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'; Name = 'SpotlightExperiencesAndRecommendationsEnabled'; Value = 0 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge'; Name = 'ShowAcrobatSubscriptionButton'; Value = 0 }
+    )
+
+    New-RegTweak -Id 'debloat-brave-debloat' -Name 'Debloat Brave' -Group 'Vendor apps' -Desc 'Turns off Brave Rewards, Wallet, VPN, Talk, News, AI chat, telemetry and the Tor button.' -Note 'The browser still works. Some menu items disappear.' -Reg @(
+        @{ Path = 'HKLM:\SOFTWARE\Policies\BraveSoftware\Brave'; Name = 'BraveRewardsDisabled'; Value = 1 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\BraveSoftware\Brave'; Name = 'BraveWalletDisabled'; Value = 1 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\BraveSoftware\Brave'; Name = 'BraveVPNDisabled'; Value = 1 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\BraveSoftware\Brave'; Name = 'BraveAIChatEnabled'; Value = 0 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\BraveSoftware\Brave'; Name = 'BraveStatsPingEnabled'; Value = 0 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\BraveSoftware\Brave'; Name = 'BraveNewsDisabled'; Value = 1 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\BraveSoftware\Brave'; Name = 'BraveTalkDisabled'; Value = 1 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\BraveSoftware\Brave'; Name = 'TorDisabled'; Value = 1 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\BraveSoftware\Brave'; Name = 'BraveP3AEnabled'; Value = 0 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\BraveSoftware\Brave'; Name = 'UrlKeyedAnonymizedDataCollectionEnabled'; Value = 0 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\BraveSoftware\Brave'; Name = 'SafeBrowsingExtendedReportingEnabled'; Value = 0 }
+        @{ Path = 'HKLM:\SOFTWARE\Policies\BraveSoftware\Brave'; Name = 'MetricsReportingEnabled'; Value = 0 }
+    )
+
+    New-Tweak -Id 'debloat-remove-edge' -Name 'Remove Microsoft Edge' -Cat 'Debloat' -Group 'Big removals' -Risk 'High' -Exp -OneShot -Desc 'Runs the Edge uninstaller for all users. The app is removed from this PC.' -Note 'This cannot be undone offline. Windows Update can put Edge back, and some apps open links with it.' -Apply {
+        $appDir = Join-Path $env:ProgramFiles 'Microsoft\Edge\Application'
+        if (-not (Test-Path -LiteralPath $appDir)) { $appDir = Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application' }
+        $setup = @(Get-ChildItem -LiteralPath $appDir -Filter 'setup.exe' -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.DirectoryName -like '*Installer*' }) | Select-Object -Last 1
+        if (-not $setup) { throw 'The Edge installer was not found. Edge is not removed.' }
+        $dummy = Join-Path $env:SystemRoot 'SystemApps\Microsoft.MicrosoftEdge_8wekyb3d8bbwe'
+        if (-not (Test-Path -LiteralPath $dummy)) { New-Item -ItemType Directory -Path $dummy -Force | Out-Null }
+        New-Item -ItemType File -Path (Join-Path $dummy 'MicrosoftEdge.exe') -Force | Out-Null
+        Start-Process -FilePath $setup.FullName -ArgumentList '--uninstall --system-level --force-uninstall --delete-profile' -Wait
+        Write-Log 'Microsoft Edge was removed.'
+    }
+
+    New-Tweak -Id 'debloat-remove-onedrive' -Name 'Remove Microsoft OneDrive' -Cat 'Debloat' -Group 'Big removals' -Risk 'High' -OneShot -Desc 'Runs the OneDrive uninstaller. Your OneDrive folder and its files are left on disk.' -Note 'This cannot be undone offline. The Store or the OneDrive site can install it again, but that needs a download.' -Apply {
+        $setup = Join-Path $env:SystemRoot 'System32\OneDriveSetup.exe'
+        if (-not (Test-Path -LiteralPath $setup)) { $setup = Join-Path $env:SystemRoot 'SysWOW64\OneDriveSetup.exe' }
+        if (-not (Test-Path -LiteralPath $setup)) { throw 'The OneDrive uninstaller was not found. Nothing was removed.' }
+        Start-Process -FilePath $setup -ArgumentList '/uninstall' -Wait
+        Write-Log 'OneDrive was removed. The OneDrive folder and files were not deleted.'
+    }
+
 )
 
 $script:Active = @($script:Tweaks)
@@ -2056,6 +2540,7 @@ $script:Xaml = @'
               <Button x:Name="NavAll" Tag="All" Style="{StaticResource Nav}"/>
               <Button x:Name="NavSystem" Tag="System" Style="{StaticResource Nav}"/>
               <Button x:Name="NavPrivacy" Tag="Privacy" Style="{StaticResource Nav}"/>
+              <Button x:Name="NavDebloat" Tag="Debloat" Style="{StaticResource Nav}"/>
               <Button x:Name="NavNetwork" Tag="Network" Style="{StaticResource Nav}"/>
               <Button x:Name="NavGames" Tag="Games" Style="{StaticResource Nav}"/>
               <Button x:Name="NavPing" Tag="Ping" Style="{StaticResource Nav}"/>
@@ -2157,7 +2642,7 @@ function Invoke-SelfTest {
         }
         if ($ids.ContainsKey($t.Id)) { Write-Host "FAIL: duplicate id '$($t.Id)'" -ForegroundColor Red; $fail++ }
         $ids[$t.Id] = $true
-        if ($t.Cat -notin @('System', 'Privacy', 'Network', 'Ping', 'Visual', 'Registry', 'Maintenance', 'Games')) { Write-Host "FAIL: $($t.Id) has bad category '$($t.Cat)'" -ForegroundColor Red; $fail++ }
+        if ($t.Cat -notin @('System', 'Privacy', 'Debloat', 'Network', 'Ping', 'Visual', 'Registry', 'Maintenance', 'Games')) { Write-Host "FAIL: $($t.Id) has bad category '$($t.Cat)'" -ForegroundColor Red; $fail++ }
         if ($t.Cat -eq 'Games') { Write-Host "FAIL: game entries must not live in the base tweak list" -ForegroundColor Red; $fail++ }
         if ($t.Risk -notin @('Low', 'Medium', 'High')) { Write-Host "FAIL: $($t.Id) has bad risk '$($t.Risk)'" -ForegroundColor Red; $fail++ }
         if (-not $t.Apply) { Write-Host "FAIL: $($t.Id) has no Apply block" -ForegroundColor Red; $fail++ }
@@ -2179,7 +2664,7 @@ function Invoke-SelfTest {
     Write-Host ('Game options: {0}' -f $script:GameOptions.Count)
     try {
         $w = [Windows.Markup.XamlReader]::Parse($script:Xaml)
-        foreach ($n in 'ListPanel', 'LogBox', 'StatusText', 'Bar', 'BtnApply', 'BtnUndo', 'BtnSafe', 'BtnClear', 'BtnScan', 'HeaderSub', 'HeaderInfo', 'NavPing', 'NavGames', 'NavVisual', 'NavRegistry', 'SearchBox', 'SearchHint', 'RestoreChk', 'ThemePanel', 'ThemePaper', 'BtnKeys', 'PaletteInput', 'PaletteHint', 'PaletteList', 'ToastBar', 'DialogOk', 'DialogCancel', 'AdminText', 'SideFoot') {
+        foreach ($n in 'ListPanel', 'LogBox', 'StatusText', 'Bar', 'BtnApply', 'BtnUndo', 'BtnSafe', 'BtnClear', 'BtnScan', 'HeaderSub', 'HeaderInfo', 'NavPing', 'NavGames', 'NavVisual', 'NavRegistry', 'NavDebloat', 'SearchBox', 'SearchHint', 'RestoreChk', 'ThemePanel', 'ThemePaper', 'BtnKeys', 'PaletteInput', 'PaletteHint', 'PaletteList', 'ToastBar', 'DialogOk', 'DialogCancel', 'AdminText', 'SideFoot') {
             if (-not $w.FindName($n)) { Write-Host "FAIL: XAML element '$n' not found" -ForegroundColor Red; $fail++ }
         }
         $w.Close()
@@ -2388,7 +2873,7 @@ function Set-NavContent {
         if ($counts.ContainsKey($t.Cat)) { $counts[$t.Cat]++ } else { $counts[$t.Cat] = 1 }
     }
     $counts['Games'] = @($script:Games).Count
-    foreach ($tag in 'All', 'System', 'Privacy', 'Network', 'Games', 'Ping', 'Visual', 'Registry', 'Maintenance') {
+    foreach ($tag in 'All', 'System', 'Privacy', 'Debloat', 'Network', 'Games', 'Ping', 'Visual', 'Registry', 'Maintenance') {
         $b = $window.FindName('Nav' + $tag)
         if (-not $b) { continue }
         $g = New-Object System.Windows.Controls.Grid
@@ -2665,6 +3150,7 @@ function Get-ReportTasks {
 
 function Reset-DetectCache {
     $script:DetectCache = @{}
+    $script:DebloatAppsCache = $null
     $script:AllTasks = $null
     $script:DetectSnapshot = $null
     $script:ServiceStart = $null
@@ -2702,6 +3188,196 @@ function Get-AppliedState {
     try { $v = [bool](& $t.Detect $t) } catch { Write-Log "Detect failed for $($t.Id): $($_.Exception.Message)" 'warn' }
     $script:DetectCache[$t.Id] = $v
     return $v
+}
+
+function Get-DebloatApps {
+    if ($null -ne $script:DebloatAppsCache) { return $script:DebloatAppsCache }
+    $have = @{}
+    try { foreach ($p in @(Get-AppxPackage -ErrorAction SilentlyContinue)) { $have[$p.Name] = $true } } catch { }
+    $prov = @{}
+    try { foreach ($p in @(Get-AppxProvisionedPackage -Online -ErrorAction SilentlyContinue)) { $prov[$p.DisplayName] = $true } } catch { }
+    $list = New-Object System.Collections.ArrayList
+    foreach ($a in $script:DebloatAppList) {
+        if ($have.ContainsKey($a.Id) -or $prov.ContainsKey($a.Id)) {
+            [void]$list.Add([pscustomobject]@{ Id = $a.Id; Name = $a.Name; Safe = [bool]$a.Safe })
+        }
+    }
+    $script:DebloatAppsCache = @($list)
+    return $script:DebloatAppsCache
+}
+
+function Update-DebloatSelection {
+    $n = @($script:DebloatChecks | Where-Object { $_.IsChecked }).Count
+    if ($script:DebloatCount) { $script:DebloatCount.Text = if ($n) { "$n ticked" } else { 'Nothing ticked' } }
+    if ($script:DebloatRemove) {
+        $script:DebloatRemove.Content = if ($n -eq 1) { 'Remove 1 app' } else { "Remove $n apps" }
+        $script:DebloatRemove.IsEnabled = ($n -gt 0) -and (-not $script:Busy)
+    }
+}
+
+function Remove-DebloatApps {
+    if ($script:Busy) { return }
+    $picked = @($script:DebloatChecks | Where-Object { $_.IsChecked })
+    if ($picked.Count -eq 0) { return }
+    $names = @($picked | ForEach-Object { $_.Tag.Name })
+    $shown = ($names | Select-Object -First 8) -join ', '
+    if ($names.Count -gt 8) { $shown += ', ...' }
+    $body = "This removes: $shown. It removes them for your user and for new users. It cannot be undone. The Store can install them again later, but that needs a download."
+    $ok = Show-AppDialog -Title ("Remove {0} app(s)?" -f $picked.Count) -Body $body -OkText ("Remove {0}" -f $picked.Count) -CancelText 'Keep them'
+    if (-not $ok) { return }
+
+    $script:Busy = $true
+    if ($script:DebloatRemove) { $script:DebloatRemove.IsEnabled = $false }
+    $done = 0
+    $failed = 0
+    $i = 0
+    foreach ($cb in $picked) {
+        $i++
+        $id = $cb.Tag.Id
+        $script:Bar.Value = [math]::Round(100 * $i / $picked.Count)
+        $script:Status.Text = "Removing $i of $($picked.Count): $($cb.Tag.Name)"
+        DoEvents
+        try {
+            $found = @(Get-AppxPackage -Name $id -ErrorAction SilentlyContinue)
+            foreach ($p in $found) { Remove-AppxPackage -Package $p.PackageFullName -ErrorAction Stop }
+            $prov = @(Get-AppxProvisionedPackage -Online -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -eq $id })
+            foreach ($p in $prov) { Remove-AppxProvisionedPackage -Online -PackageName $p.PackageName -AllUsers -ErrorAction Stop | Out-Null }
+            if ($found.Count -eq 0 -and $prov.Count -eq 0) {
+                Write-Log "APP    $id was not found." 'warn'
+            } else {
+                $done++
+                Write-Log "APP    removed $id"
+            }
+        } catch {
+            $failed++
+            Write-Log "APP    could not remove $id`: $($_.Exception.Message)" 'error'
+        }
+    }
+    $script:Bar.Value = 0
+    $script:Busy = $false
+    $script:DebloatAppsCache = $null
+    Show-List
+    $script:Status.Text = "Removed $done app(s)."
+    if ($failed) { Show-Toast "Removed $done app(s). $failed could not be removed." 'danger' }
+    else { Show-Toast "Removed $done app(s)." }
+}
+
+function New-DebloatAppsPanel {
+    $card = New-Object System.Windows.Controls.Border
+    $card.Style = $window.FindResource('Card')
+    $card.Margin = [System.Windows.Thickness]::new(0, 4, 0, 10)
+    $card.Padding = [System.Windows.Thickness]::new(16, 14, 16, 12)
+    $sp = New-Object System.Windows.Controls.StackPanel
+
+    $title = New-Object System.Windows.Controls.TextBlock
+    $title.Text = 'Remove preinstalled apps'
+    $title.FontFamily = New-Object System.Windows.Media.FontFamily $script:FDisplay
+    $title.FontSize = 14.5
+    $title.FontWeight = 'SemiBold'
+    $title.Foreground = Br 'ink'
+    [void]$sp.Children.Add($title)
+
+    $desc = New-Object System.Windows.Controls.TextBlock
+    $desc.Text = 'Only apps installed on this PC are listed. Removal is permanent for your user and for new users; the Store can install an app again, but that needs a download.'
+    $desc.FontSize = 12.5
+    $desc.Foreground = Br 'ink3'
+    $desc.TextWrapping = 'Wrap'
+    $desc.Margin = [System.Windows.Thickness]::new(0, 3, 0, 9)
+    [void]$sp.Children.Add($desc)
+
+    $apps = @(Get-DebloatApps)
+    $script:DebloatChecks = @()
+    $script:DebloatCount = $null
+    $script:DebloatRemove = $null
+    if ($apps.Count -eq 0) {
+        $none = New-Object System.Windows.Controls.TextBlock
+        $none.Text = 'No app from the Win11Debloat or WinUtil list is installed here.'
+        $none.FontSize = 12.5
+        $none.Foreground = Br 'ink3'
+        [void]$sp.Children.Add($none)
+        $card.Child = $sp
+        return $card
+    }
+
+    $wrap = New-Object System.Windows.Controls.WrapPanel
+    foreach ($a in $apps) {
+        $cb = New-Object System.Windows.Controls.CheckBox
+        $cb.Content = $a.Name
+        $cb.Tag = $a
+        $cb.Width = 330
+        $cb.Margin = [System.Windows.Thickness]::new(0, 0, 6, 5)
+        $cb.FontSize = 12.5
+        $cb.Foreground = Br 'ink2'
+        $cb.ToolTip = $a.Id + $(if ($a.Safe) { '   (safe default)' } else { '' })
+        $cb.Add_Click({ Update-DebloatSelection })
+        $script:DebloatChecks += $cb
+        [void]$wrap.Children.Add($cb)
+    }
+    [void]$sp.Children.Add($wrap)
+
+    $row = New-Object System.Windows.Controls.StackPanel
+    $row.Orientation = 'Horizontal'
+    $row.Margin = [System.Windows.Thickness]::new(0, 9, 0, 0)
+
+    $remove = New-Object System.Windows.Controls.Button
+    $remove.Content = 'Remove 0 apps'
+    $remove.Style = $window.FindResource('Flat')
+    $remove.Padding = [System.Windows.Thickness]::new(12, 5, 12, 5)
+    $remove.FontSize = 12.5
+    $remove.IsEnabled = $false
+    $remove.Add_Click({ Remove-DebloatApps })
+    $script:DebloatRemove = $remove
+    [void]$row.Children.Add($remove)
+
+    $safe = New-Object System.Windows.Controls.Button
+    $safe.Content = 'Tick safe apps'
+    $safe.Style = $window.FindResource('Flat')
+    $safe.Padding = [System.Windows.Thickness]::new(10, 5, 10, 5)
+    $safe.FontSize = 12.5
+    $safe.Margin = [System.Windows.Thickness]::new(6, 0, 0, 0)
+    $safe.Add_Click({
+        foreach ($cb in $script:DebloatChecks) { if ($cb.Tag.Safe) { $cb.IsChecked = $true } }
+        Update-DebloatSelection
+    })
+    [void]$row.Children.Add($safe)
+
+    $clear = New-Object System.Windows.Controls.Button
+    $clear.Content = 'Clear ticks'
+    $clear.Style = $window.FindResource('Flat')
+    $clear.Padding = [System.Windows.Thickness]::new(10, 5, 10, 5)
+    $clear.FontSize = 12.5
+    $clear.Margin = [System.Windows.Thickness]::new(6, 0, 0, 0)
+    $clear.Add_Click({
+        foreach ($cb in $script:DebloatChecks) { $cb.IsChecked = $false }
+        Update-DebloatSelection
+    })
+    [void]$row.Children.Add($clear)
+
+    $count = New-Object System.Windows.Controls.TextBlock
+    $count.Text = 'Nothing ticked'
+    $count.FontFamily = New-Object System.Windows.Media.FontFamily $script:FMono
+    $count.FontSize = 11
+    $count.Foreground = Br 'ink3'
+    $count.VerticalAlignment = 'Center'
+    $count.Margin = [System.Windows.Thickness]::new(12, 0, 0, 0)
+    $script:DebloatCount = $count
+    [void]$row.Children.Add($count)
+    [void]$sp.Children.Add($row)
+
+    $card.Child = $sp
+    return $card
+}
+
+function New-GroupHeader {
+    param([string]$Text)
+    $lab = New-Object System.Windows.Controls.TextBlock
+    $lab.Text = $Text.ToUpperInvariant()
+    $lab.FontFamily = New-Object System.Windows.Media.FontFamily $script:FDisplay
+    $lab.FontSize = 10.5
+    $lab.FontWeight = 'SemiBold'
+    $lab.Foreground = Br 'ink3'
+    $lab.Margin = [System.Windows.Thickness]::new(2, 16, 0, 1)
+    return $lab
 }
 
 function New-Card {
@@ -3248,6 +3924,8 @@ function Invoke-ListChunk {
         $script:ListQueue.RemoveAt(0)
         switch ($entry.Kind) {
             'header' { [void]$script:ListPanel.Children.Add((New-RuleHeader $entry.Value $entry.Count)) }
+            'group' { [void]$script:ListPanel.Children.Add((New-GroupHeader $entry.Value)) }
+            'debloat-apps' { [void]$script:ListPanel.Children.Add((New-DebloatAppsPanel)) }
             'ping' { [void]$script:ListPanel.Children.Add((New-PingPanel)) }
             'card' {
                 $cardObj = @(New-Card $entry.Value)
@@ -3349,7 +4027,7 @@ function Show-List-Core {
         $intro.Margin = [System.Windows.Thickness]::new(0, 4, 0, 2)
         [void]$script:ListPanel.Children.Add($intro)
     }
-    $cats = if ($script:Filter -eq 'All') { @('System', 'Privacy', 'Network', 'Ping', 'Visual', 'Registry', 'Maintenance') } else { @($script:Filter) }
+    $cats = if ($script:Filter -eq 'All') { @('System', 'Privacy', 'Debloat', 'Network', 'Ping', 'Visual', 'Registry', 'Maintenance') } else { @($script:Filter) }
 
     foreach ($cat in $cats) {
         if ($cat -eq 'Ping') {
@@ -3362,7 +4040,12 @@ function Show-List-Core {
 
         Prepare-ListState $items
         Queue-ListEntry -Kind 'header' -Value $cat -Count $items.Count
-        foreach ($t in $items) { Queue-ListEntry -Kind 'card' -Value $t }
+        if ($cat -eq 'Debloat') { Queue-ListEntry -Kind 'debloat-apps' }
+        $lastGroup = ''
+        foreach ($t in $items) {
+            if ($t.Group -and $t.Group -ne $lastGroup) { Queue-ListEntry -Kind 'group' -Value $t.Group; $lastGroup = $t.Group }
+            Queue-ListEntry -Kind 'card' -Value $t
+        }
     }
     Start-ListBuild
 }
@@ -3375,7 +4058,7 @@ function Set-Nav {
         try { Initialize-Games } catch { Write-Log ('Game scan failed: ' + $_.Exception.Message) 'error' }
         Update-Chrome
     }
-    foreach ($n in 'NavAll', 'NavSystem', 'NavPrivacy', 'NavNetwork', 'NavGames', 'NavPing', 'NavVisual', 'NavRegistry', 'NavMaintenance') {
+    foreach ($n in 'NavAll', 'NavSystem', 'NavPrivacy', 'NavDebloat', 'NavNetwork', 'NavGames', 'NavPing', 'NavVisual', 'NavRegistry', 'NavMaintenance') {
         $b = $window.FindName($n)
         if ($b.Tag -eq $Tag) {
             $b.Background = Br 'bg2'
@@ -4509,6 +5192,7 @@ $script:SearchBox.Add_TextChanged({
 $window.FindName('NavAll').Add_Click({ Set-Nav 'All' })
 $window.FindName('NavSystem').Add_Click({ Set-Nav 'System' })
 $window.FindName('NavPrivacy').Add_Click({ Set-Nav 'Privacy' })
+$window.FindName('NavDebloat').Add_Click({ Set-Nav 'Debloat' })
 $window.FindName('NavNetwork').Add_Click({ Set-Nav 'Network' })
 $window.FindName('NavPing').Add_Click({ Set-Nav 'Ping' })
 $window.FindName('NavGames').Add_Click({ Set-Nav 'Games' })
@@ -4894,7 +5578,7 @@ if ($SliderTest) {
 }
 
 if ($SmokeTest) {
-    foreach ($f in 'System', 'Privacy', 'Network', 'Ping', 'Visual', 'Registry', 'Maintenance', 'Games') { Set-Nav $f }
+    foreach ($f in 'System', 'Privacy', 'Debloat', 'Network', 'Ping', 'Visual', 'Registry', 'Maintenance', 'Games') { Set-Nav $f }
     Set-Nav 'All'
     $appliedCount = @($script:Active | Where-Object { $script:Applied[$_.Id] }).Count
     Show-Palette
