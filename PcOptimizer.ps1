@@ -5489,7 +5489,7 @@ if ($SmokeTest -or $SliderTest) {
 
 $savedTab = Get-Setting 'Tab' 'All'
 if (-not $PSBoundParameters.ContainsKey('StartTab') -and $savedTab) { $StartTab = $savedTab }
-if ($StartTab -notin 'All', 'System', 'Privacy', 'Network', 'Games', 'Ping', 'Visual', 'Registry', 'Maintenance') { $StartTab = 'All' }
+if ($StartTab -notin 'All', 'System', 'Privacy', 'Debloat', 'Network', 'Games', 'Ping', 'Visual', 'Registry', 'Maintenance') { $StartTab = 'All' }
 $script:StartTab = $StartTab
 if ($SmokeTest -or $SliderTest -or $SearchTest) {
     Reset-DetectCache
