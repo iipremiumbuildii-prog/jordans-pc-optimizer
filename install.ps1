@@ -124,21 +124,33 @@ shell.Run cmd, 0, False
     Write-Host "  App:     $installDir\PcOptimizer.ps1"
     Write-Host "  Command: $shim"
     Write-Host ''
+    $launch = -not $openWindow
     if ($openWindow) {
+        $front = $false
         try {
-            if (-not ('JpoFocus' -as [type])) {
-                Add-Type -Name Focus -Namespace Jpo -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd); [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);'
+            if (-not ('Jpo.Focus' -as [type])) {
+                Add-Type -Name Focus -Namespace Jpo -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow); [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern void SwitchToThisWindow(IntPtr hWnd, bool fAltTab);'
             }
-            [void][Jpo.Focus]::ShowWindowAsync($openWindow.MainWindowHandle, 9)
-            [void][Jpo.Focus]::SetForegroundWindow($openWindow.MainWindowHandle)
+            $h = $openWindow.MainWindowHandle
+            for ($try = 0; $try -lt 5; $try++) {
+                [void][Jpo.Focus]::ShowWindowAsync($h, 9)
+                [Jpo.Focus]::SwitchToThisWindow($h, $true)
+                Start-Sleep -Milliseconds 150
+                if ([Jpo.Focus]::GetForegroundWindow() -eq $h) { $front = $true; break }
+            }
+        } catch { }
+        if ($front) {
             Write-Host 'The app was already open, so it is in front now.'
-        } catch {
-            Write-Host 'The app is already open.'
+        } else {
+            $launch = $true
+            Write-Host 'The app was already open. A second window is opening so you can see it.'
         }
     } else {
+        Write-Host 'The app is opening now.'
+    }
+    if ($launch) {
         try {
             Start-Process -FilePath (Join-Path $env:WINDIR 'System32\wscript.exe') -ArgumentList ('"{0}"' -f $shim) | Out-Null
-            Write-Host 'The app is opening now.'
         } catch {
             Write-Host 'Could not start it. Type jpo in a new terminal.'
         }
