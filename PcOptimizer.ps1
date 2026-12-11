@@ -1299,7 +1299,7 @@ function Set-Theme {
         Save-Settings
         Update-Chrome
         try {
-            Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"{0}"' -f $PSCommandPath)) | Out-Null
+            Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', ('"{0}"' -f $PSCommandPath)) | Out-Null
             $window.Close()
         } catch {
             Show-Toast 'Could not reopen. Start the app again by hand.' 'danger'
@@ -1935,9 +1935,9 @@ $principal = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIde
 $isAdmin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $isAdmin -and -not $SmokeTest -and -not $NoElevate) {
     try {
-        Start-Process -FilePath 'powershell.exe' -Verb RunAs -ArgumentList @(
-            '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', ('"{0}"' -f $PSCommandPath), '-StartTab', $StartTab
-        ) | Out-Null
+        $relaunch = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', ('"{0}"' -f $PSCommandPath))
+        if ($PSBoundParameters.ContainsKey('StartTab')) { $relaunch += @('-StartTab', $StartTab) }
+        Start-Process -FilePath 'powershell.exe' -Verb RunAs -ArgumentList $relaunch | Out-Null
         exit
     } catch {
         [System.Windows.MessageBox]::Show('Jordans PC Optimizer needs administrator rights, and the elevation prompt was refused.', 'Jordans PC Optimizer') | Out-Null

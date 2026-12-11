@@ -12,11 +12,17 @@ In PowerShell on Windows 10 or 11:
 irm https://raw.githubusercontent.com/iipremiumbuildii-prog/jordans-pc-optimizer/refs/heads/main/install.ps1 | iex
 ```
 
-This downloads the app from the public repository, installs it for your user, and adds the `jpo`
-command. Type `jpo` in any terminal to open the window. The installer and the app are plain text;
-read either one in the repository before you run it.
+This downloads the app from the public repository, installs it for your user, adds the `jpo`
+command, and opens the window. After that, `jpo` opens it again from any terminal. The installer and
+the app are plain text; read either one in the repository before you run it.
 
-Run the same line again to update, or read on to install from a copy of this folder.
+The app changes Windows settings. It comes with no warranty. Use it at your own risk.
+
+Run the same line again to update. Remove the command and the installed copy with:
+
+```
+iex "& { $(irm https://raw.githubusercontent.com/iipremiumbuildii-prog/jordans-pc-optimizer/refs/heads/main/install.ps1) } -Uninstall"
+```
 
 ## Start it
 
@@ -33,7 +39,7 @@ The app remembers its window size, position and last tab in `settings.json` next
 
 ### The short command
 
-From the project folder, install it once, then type one command in any terminal:
+This part is for a copy of the project folder. Install it once, then type one command in any terminal:
 
 ```
 powershell -ExecutionPolicy Bypass -File .\install.ps1
@@ -49,8 +55,9 @@ installed folder instead.
 
 The installer copies the app to `%LOCALAPPDATA%\Programs\JordansPCOptimizer` and puts a small
 `jpo.vbs` in `%LOCALAPPDATA%\Microsoft\WindowsApps`, a per-user folder that is already on PATH. The
-script starts the app with no console window and releases the terminal at once. Your saved settings are copied on the first install. Run the installer again from the project folder to update
-the installed copy. Close the app window, then remove the command and the copy with:
+script starts the app with no console window and releases the terminal at once. Your saved settings
+are copied on the first install. Run the installer again to update the installed copy. It skips the
+launch when a window is already open. Close the app window, then remove the command and the copy with:
 
 ```
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall
