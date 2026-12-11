@@ -33,8 +33,8 @@ the copy, run the same `install.ps1 -Uninstall` from that folder.
 ## One command
 
 The command below fetches the app text when you run it and keeps it in memory. It installs
-nothing and adds no command. No file is written for the app. When you close the window, the app
-is gone.
+nothing and adds no command. The administrator prompt starts from one temporary copy, and the
+app deletes that copy when the window closes.
 
 In PowerShell on Windows 10 or 11:
 
