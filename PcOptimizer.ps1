@@ -1933,6 +1933,42 @@ if ($SelfTest) {
 # Elevation: tweaks need admin rights.
 $principal = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
 $isAdmin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+
+# Single instance: a second run raises the open window and exits.
+if (-not $SmokeTest -and -not $SliderTest -and -not $SearchTest) {
+    if (-not ('Jordans.Focus' -as [type])) {
+        Add-Type -Name Focus -Namespace Jordans -MemberDefinition @'
+[DllImport("user32.dll")] public static extern bool AllowSetForegroundWindow(int id);
+[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+[DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr h, int c);
+[DllImport("user32.dll")] public static extern void SwitchToThisWindow(IntPtr h, bool alt);
+[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+'@
+    }
+    $keyBytes = [Text.Encoding]::UTF8.GetBytes($script:Root.ToLowerInvariant())
+    $keyHash = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($keyBytes)).Replace('-', '').Substring(0, 16)
+    $focusName = 'Local\JordansPCFocus-' + $keyHash
+    $script:FocusEvent = $null
+    $script:InstanceMutex = New-Object System.Threading.Mutex($false, ('Local\JordansPCOptimizer-' + $keyHash))
+    if (-not $script:InstanceMutex.WaitOne(0)) {
+        try {
+            [void][Jordans.Focus]::AllowSetForegroundWindow(-1)
+            try {
+                $evt = [System.Threading.EventWaitHandle]::OpenExisting($focusName)
+                [void]$evt.Set()
+                $evt.Dispose()
+            } catch { }
+            Start-Sleep -Milliseconds 500
+            $open = Get-Process -Name powershell -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -eq 'Jordans PC Optimizer' } | Select-Object -First 1
+            if ($open -and ([Jordans.Focus]::GetForegroundWindow() -ne $open.MainWindowHandle)) {
+                [void][Jordans.Focus]::ShowWindowAsync($open.MainWindowHandle, 9)
+                [Jordans.Focus]::SwitchToThisWindow($open.MainWindowHandle, $true)
+            }
+        } catch { }
+        exit 0
+    }
+    $script:FocusEvent = New-Object System.Threading.EventWaitHandle($false, [System.Threading.EventResetMode]::AutoReset, $focusName)
+}
 if (-not $isAdmin -and -not $SmokeTest -and -not $NoElevate) {
     try {
         $relaunch = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', ('"{0}"' -f $PSCommandPath))
@@ -4032,4 +4068,20 @@ if ($SmokeTest) {
     exit 0
 }
 $script:Status.Text = 'Scan done. Tick the changes you want, then press Apply.'
+
+# A second run signals the focus event. Bring this window to the front.
+$script:FocusTimer = New-Object System.Windows.Threading.DispatcherTimer
+$script:FocusTimer.Interval = [TimeSpan]::FromMilliseconds(300)
+$script:FocusTimer.Add_Tick({
+    if (-not $script:FocusEvent) { return }
+    if (-not $script:FocusEvent.WaitOne(0)) { return }
+    try {
+        if ($window.WindowState -eq [System.Windows.WindowState]::Minimized) { $window.WindowState = [System.Windows.WindowState]::Normal }
+        $window.Show()
+        $window.Activate()
+        $helper = New-Object -TypeName System.Windows.Interop.WindowInteropHelper -ArgumentList $window
+        [void][Jordans.Focus]::SetForegroundWindow($helper.Handle)
+    } catch { }
+})
+$script:FocusTimer.Start()
 [void]$window.ShowDialog()

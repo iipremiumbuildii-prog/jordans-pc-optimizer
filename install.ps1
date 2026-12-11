@@ -157,9 +157,12 @@ shell.Run cmd, 0, False
     if ($launch) {
         try {
             Start-Process -FilePath (Join-Path $env:WINDIR 'System32\wscript.exe') -ArgumentList ('"{0}"' -f $shim) | Out-Null
-            if ($openWindow) { Write-Host 'Starting a second window. Approve the Windows prompt if it appears.' }
-            else { Write-Host 'The app is opening now.' }
-            Write-Host 'It opens after the administrator prompt. jpo -NoElevate skips that prompt.'
+            if ($openWindow) {
+                Write-Host 'Asking the open window to come forward.'
+            } else {
+                Write-Host 'The app is opening now.'
+                Write-Host 'It opens after the administrator prompt. jpo -NoElevate skips that prompt.'
+            }
         } catch {
             Write-Host 'Could not start it. Type jpo in a new terminal.'
         }
