@@ -22,8 +22,23 @@ $script:LogPath = Join-Path $script:LogDir ('optimizer-{0}.log' -f (Get-Date -Fo
 $script:State = @{}      # checkbox state, id -> bool
 $script:Search = ''
 $script:DetectCache = @{}   # tweak id -> applied (true/false)
+$script:AllTasks = $null
 $script:MpExclusions = @()
 $script:QosPolicies = @()
+$script:DetectPrefetch = $null
+$script:DetectSnapshot = $null
+$script:ServiceStart = $null
+$script:NetProps = $null
+$script:DohServers = $null
+$script:DnsClientAddresses = $null
+$script:NetshTcp = $null
+$script:NetshTeredo = $null
+$script:MmAgent = $null
+$script:CompatFlags = @{}
+$script:GpuPrefs = @{}
+$script:Ifeo = @{}
+$script:NetPropPattern = 'Interrupt Moderation|Energy-Efficient|Green Ethernet|Large Send Offload|Flow Control'
+$script:PrefetchServices = @('SysMain', 'WSearch', 'WerSvc', 'XblAuthManager', 'MapsBroker')
 $script:Applied = @{}    # detected state, id -> bool
 $script:Filter = 'All'
 $script:Busy = $false
@@ -118,6 +133,183 @@ function New-Tweak {
     }
 }
 
+# ---------------------------------------------------------------- startup prefetch
+#
+# These checks ask Windows for state through CIM and netsh. On a cold start
+# each call can take a second, so read them once in a background runspace
+# while the window is being built. The Detect blocks still decide the state;
+# this only fills the values they read.
+
+function Start-DetectPrefetch {
+    if ($script:DetectPrefetch) { return }
+    try {
+        $rs = [runspacefactory]::CreateRunspace()
+        $rs.ApartmentState = 'MTA'
+        $rs.ThreadOptions = 'ReuseThread'
+        $rs.Open()
+        $ps = [powershell]::Create()
+        $ps.Runspace = $rs
+        [void]$ps.AddScript({
+            param($pattern, $names)
+            $ErrorActionPreference = 'SilentlyContinue'
+            $snap = [ordered]@{
+                Services = @{}
+                NetProps = @()
+                Doh = @()
+                Dns = @()
+                Mp = @()
+                Qos = @()
+                Mm = $null
+                Tcp = ''
+                Teredo = ''
+            }
+            foreach ($name in $names) {
+                try { $snap.Services[$name] = "$((Get-Service -Name $name -ErrorAction Stop).StartType)" } catch { $snap.Services[$name] = '' }
+            }
+            try {
+                $snap.NetProps = @(Get-CimInstance -Namespace root/StandardCimv2 -ClassName MSFT_NetAdapterAdvancedPropertySettingData -ErrorAction Stop |
+                    Where-Object { $_.DisplayName -match $pattern } |
+                    ForEach-Object { [pscustomobject]@{ DisplayName = $_.DisplayName; DisplayValue = "$($_.DisplayValue)"; ValidDisplayValues = @($_.ValidDisplayValues) } })
+            } catch { }
+            try {
+                $snap.Doh = @(Get-CimInstance -Namespace root/StandardCimv2 -ClassName MSFT_DNSClientDohServerAddress -ErrorAction Stop |
+                    ForEach-Object { [pscustomobject]@{ ServerAddress = "$($_.ServerAddress)"; AutoUpgrade = [bool]$_.AutoUpgrade } })
+            } catch { }
+            try {
+                $snap.Dns = @(Get-CimInstance -Namespace root/StandardCimv2 -ClassName MSFT_DNSClientServerAddress -ErrorAction Stop |
+                    Where-Object { $_.AddressFamily -eq 2 } | ForEach-Object { ,@($_.ServerAddresses) })
+            } catch { }
+            try {
+                $m = Get-CimInstance -Namespace root/Microsoft/Windows/Defender -ClassName MSFT_MpPreference -ErrorAction Stop
+                $snap.Mp = @($m.ExclusionPath | Where-Object { $_ -and "$_" -notlike 'N/A*' })
+            } catch { }
+            try {
+                $snap.Qos = @(Get-CimInstance -Namespace root/StandardCimv2 -ClassName MSFT_NetQosPolicySettingData -ErrorAction Stop | ForEach-Object { "$($_.Name)" })
+            } catch { }
+            try {
+                $mm = Get-CimInstance -Namespace root/Microsoft/Windows/MemoryCompression -ClassName MSFT_MMAgent -ErrorAction Stop
+                if ($null -ne $mm) { $snap.Mm = [bool]$mm.MemoryCompression }
+            } catch { }
+            try { $snap.Tcp = ((netsh int tcp show global) -join "`n") } catch { }
+            try { $snap.Teredo = ((netsh interface teredo show state) -join "`n") } catch { }
+            $snap | ConvertTo-Json -Depth 5 -Compress
+        }, $script:NetPropPattern, $script:PrefetchServices)
+        $handle = $ps.BeginInvoke()
+        $script:DetectPrefetch = [pscustomobject]@{ PowerShell = $ps; Handle = $handle; Runspace = $rs }
+    } catch {
+        $script:DetectPrefetch = $null
+    }
+}
+
+function Get-DetectSnapshot {
+    if ($script:DetectSnapshot) { return $script:DetectSnapshot }
+    if (-not $script:DetectPrefetch) { Start-DetectPrefetch }
+    if (-not $script:DetectPrefetch) { return $null }
+    $job = $script:DetectPrefetch
+    $script:DetectPrefetch = $null
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    $raw = $null
+    try {
+        if ($job.Handle.AsyncWaitHandle.WaitOne(6000)) {
+            $out = @($job.PowerShell.EndInvoke($job.Handle))
+            if ($out.Count -gt 0) { $raw = $out[-1] }
+        } else {
+            try { $job.PowerShell.Stop() } catch { }
+        }
+    } catch { }
+    finally {
+        try { $job.PowerShell.Dispose() } catch { }
+        try { $job.Runspace.Dispose() } catch { }
+    }
+    if ($raw) {
+        try { $script:DetectSnapshot = $raw | ConvertFrom-Json } catch { $script:DetectSnapshot = $null }
+    }
+    $sw.Stop()
+    if (-not $script:DetectSnapshot) { Write-Log 'State snapshot was not ready. Falling back to direct checks.' 'warn' }
+    elseif ($sw.ElapsedMilliseconds -gt 250) { Write-Log ("State snapshot ready in {0} ms" -f $sw.ElapsedMilliseconds) }
+    return $script:DetectSnapshot
+}
+
+function Start-GameScan {
+    if ($script:GameScan) { return }
+    try {
+        $rs = [runspacefactory]::CreateRunspace()
+        $rs.ApartmentState = 'MTA'
+        $rs.ThreadOptions = 'ReuseThread'
+        $rs.Open()
+        $ps = [powershell]::Create()
+        $ps.Runspace = $rs
+        [void]$ps.AddScript({
+            $ErrorActionPreference = 'SilentlyContinue'
+            $roots = @(
+                'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
+                'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*',
+                'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'
+            )
+            $hints = 'steamapps', 'Epic Games', 'Ubisoft Game Launcher\games', 'Riot Games', 'Battle.net', 'Origin Games', 'GOG Games', 'XboxGames'
+            $list = New-Object System.Collections.ArrayList
+            $seen = @{}
+            foreach ($r in $roots) {
+                foreach ($app in @(Get-ItemProperty $r -ErrorAction SilentlyContinue)) {
+                    if (-not $app.InstallLocation -or -not $app.DisplayName) { continue }
+                    $loc = "$($app.InstallLocation)".TrimEnd('\')
+                    $isGame = $false
+                    foreach ($h in $hints) { if ($loc -like "*$h*") { $isGame = $true; break } }
+                    if (-not $isGame) { continue }
+                    $key = "$($app.DisplayName)".ToLower()
+                    if ($seen.ContainsKey($key)) { continue }
+                    $seen[$key] = $true
+                    $launcher = 'Launcher'
+                    if ($loc -like '*steamapps*') { $launcher = 'Steam' }
+                    elseif ($loc -like '*Epic*') { $launcher = 'Epic' }
+                    elseif ($loc -like '*Ubisoft*') { $launcher = 'Ubisoft' }
+                    elseif ($loc -like '*Riot*') { $launcher = 'Riot' }
+                    [void]$list.Add([pscustomobject]@{ Name = "$($app.DisplayName)"; Folder = $loc; Launcher = $launcher; AppId = '' })
+                }
+            }
+            ConvertTo-Json -InputObject @($list) -Depth 3 -Compress
+        })
+        $handle = $ps.BeginInvoke()
+        $script:GameScan = [pscustomobject]@{ PowerShell = $ps; Handle = $handle; Runspace = $rs }
+    } catch {
+        Write-Log ('Game scan start failed: ' + $_.Exception.Message) 'warn'
+        $script:GameScan = $null
+    }
+}
+
+function Get-GameScanCandidates {
+    param([int]$WaitMs = 10000)
+    if (-not $script:GameScan) { Start-GameScan }
+    if (-not $script:GameScan) { return @() }
+    $job = $script:GameScan
+    $script:GameScan = $null
+    $raw = $null
+    try {
+        if ($job.Handle.AsyncWaitHandle.WaitOne($WaitMs)) {
+            $out = @($job.PowerShell.EndInvoke($job.Handle))
+            if ($out.Count -gt 0) { $raw = $out[-1] }
+        } else {
+            Write-Log 'Game scan timed out.' 'warn'
+            try { $job.PowerShell.Stop() } catch { }
+        }
+    } catch { Write-Log ('Game scan read failed: ' + $_.Exception.Message) 'warn' }
+    finally {
+        try { $job.PowerShell.Dispose() } catch { }
+        try { $job.Runspace.Dispose() } catch { }
+    }
+    if (-not $raw) { return @() }
+    try {
+        # Windows PowerShell returns a top-level JSON array as one object here.
+        # Flatten it once so callers can loop over the games.
+        $parsed = New-Object System.Collections.ArrayList
+        foreach ($item in ($raw | ConvertFrom-Json)) { [void]$parsed.Add($item) }
+        return @($parsed)
+    } catch { Write-Log ('Game scan parse failed: ' + $_.Exception.Message) 'warn'; return @() }
+}
+
+$script:GameScan = $null
+if (-not $SelfTest) { Start-DetectPrefetch; Start-GameScan }
+
 # ---------------------------------------------------------------- the tweaks
 
 $script:Tweaks = @(
@@ -182,7 +374,7 @@ $script:Tweaks = @(
     }
 
     New-Tweak -Id 'sysmain-off' -Name 'Disable SysMain (Superfetch) service' -Cat 'System' -Risk 'Medium' -Exp -Desc 'SysMain preloads programs into RAM. On an SSD many people say it is not needed and it uses CPU and disk.' -Note 'Experimental: can make app launches slower on a slow HDD.' -Detect {
-        (Get-Service SysMain -ErrorAction SilentlyContinue).StartType -eq 'Disabled'
+        (Get-SvcStart 'SysMain') -eq 'Disabled'
     } -Apply {
         Set-Svc -Name 'SysMain' -StartupType Disabled -Stop
     } -Undo {
@@ -191,7 +383,7 @@ $script:Tweaks = @(
     }
 
     New-Tweak -Id 'search-index-off' -Name 'Disable Windows Search indexing' -Cat 'System' -Risk 'Medium' -Exp -Desc 'Stops the indexer from reading files in the background. Cuts disk writes on busy machines.' -Note 'Experimental: Start menu and Explorer search become slower and may miss files.' -Detect {
-        (Get-Service WSearch -ErrorAction SilentlyContinue).StartType -eq 'Disabled'
+        (Get-SvcStart 'WSearch') -eq 'Disabled'
     } -Apply {
         Set-Svc -Name 'WSearch' -StartupType Disabled -Stop
     } -Undo {
@@ -268,8 +460,12 @@ $script:Tweaks = @(
 
     # ---------------- Network ----------------
     New-Tweak -Id 'dns-cloudflare' -Name 'Use Cloudflare DNS (1.1.1.1)' -Cat 'Network' -Risk 'Medium' -Desc 'Sets every connected adapter to Cloudflare DNS. Often faster resolution than the router default.' -Note 'Undo puts the adapters back to automatic (DHCP) DNS.' -Detect {
-        @(Get-DnsClientServerAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
-            Where-Object { $_.ServerAddresses -contains '1.1.1.1' }).Count -gt 0
+        if ($script:DnsClientAddresses) {
+            @($script:DnsClientAddresses | Where-Object { @($_) -contains '1.1.1.1' }).Count -gt 0
+        } else {
+            @(Get-DnsClientServerAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+                Where-Object { $_.ServerAddresses -contains '1.1.1.1' }).Count -gt 0
+        }
     } -Apply {
         $adapters = @(Get-NetAdapter -Physical -ErrorAction Stop | Where-Object { $_.Status -eq 'Up' })
         if ($adapters.Count -eq 0) { throw 'No connected network adapter was found.' }
@@ -414,7 +610,7 @@ $script:Tweaks = @(
     }
 
     New-Tweak -Id 'wer-off' -Name 'Turn off Windows Error Reporting' -Cat 'System' -Risk 'Medium' -Desc 'Stops the service that collects crash reports and sends them to Microsoft.' -Detect {
-        (Get-Service WerSvc -ErrorAction SilentlyContinue).StartType -eq 'Disabled'
+        (Get-SvcStart 'WerSvc') -eq 'Disabled'
     } -Apply {
         Set-Svc -Name 'WerSvc' -StartupType Disabled -Stop
     } -Undo {
@@ -466,7 +662,8 @@ $script:Tweaks = @(
     }
 
     New-Tweak -Id 'teredo-off' -Name 'Turn off Teredo (old IPv6 tunnel)' -Cat 'Network' -Risk 'Medium' -Exp -Desc 'Stops an extra IPv6 tunnel service that is not needed on most home networks.' -Detect {
-        (netsh interface teredo show state) -match 'disabled'
+        $state = if ($script:NetshTeredo) { $script:NetshTeredo } else { (netsh interface teredo show state) -join "`n" }
+        $state -match 'disabled'
     } -Apply {
         & netsh interface teredo set state disabled 2>&1 | Out-Null
     } -Undo {
@@ -474,7 +671,7 @@ $script:Tweaks = @(
     }
 
     New-Tweak -Id 'tcp-tune' -Name 'Set standard TCP tuning' -Cat 'Network' -Risk 'Low' -Desc 'Sets receive window auto-tuning to normal and turns on receive scaling. Good default for a home link.' -Detect {
-        $g = (netsh int tcp show global) -join "`n"
+        $g = if ($script:NetshTcp) { $script:NetshTcp } else { (netsh int tcp show global) -join "`n" }
         ($g -match 'Receive Window Auto-Tuning Level\s*:\s*normal') -and ($g -match 'Receive-Side Scaling State\s*:\s*enabled')
     } -Apply {
         & netsh int tcp set global autotuninglevel=normal 2>&1 | Out-Null
@@ -601,7 +798,7 @@ $script:Tweaks = @(
     }
 
     New-Tweak -Id 'xbox-services-off' -Name 'Disable the Xbox background services' -Cat 'System' -Risk 'Medium' -Exp -Desc 'Stops the Xbox authentication, save and network services. Less RAM and fewer wake-ups.' -Note 'Experimental: breaks Game Pass games, Xbox controller pairing and some social features.' -Detect {
-        (Get-Service XblAuthManager -ErrorAction SilentlyContinue).StartType -eq 'Disabled'
+        (Get-SvcStart 'XblAuthManager') -eq 'Disabled'
     } -Apply {
         foreach ($s in 'XblAuthManager', 'XblGameSave', 'XboxNetApiSvc', 'XboxGipSvc') { Set-Svc -Name $s -StartupType Disabled -Stop }
     } -Undo {
@@ -617,7 +814,7 @@ $script:Tweaks = @(
     }
 
     New-Tweak -Id 'telemetry-tasks' -Name 'Disable the telemetry scheduled tasks' -Cat 'Privacy' -Risk 'Medium' -Desc 'Stops the background jobs under Application Experience that report usage to Microsoft.' -Detect {
-        $tasks = @(Get-AllTasks | Where-Object { $_.TaskPath -like '\Microsoft\Windows\Application Experience\*' })
+        $tasks = @(Get-ReportTasks | Where-Object { $_.TaskPath -like '\Microsoft\Windows\Application Experience\*' })
         ($tasks.Count -gt 0) -and (@($tasks | Where-Object { $_.State -ne 'Disabled' }).Count -eq 0)
     } -Apply {
         foreach ($task in @(Get-ScheduledTask -TaskPath '\Microsoft\Windows\Application Experience\*' -ErrorAction SilentlyContinue)) {
@@ -840,7 +1037,8 @@ $script:Tweaks = @(
     }
 
     New-Tweak -Id 'memory-compression-off' -Name 'Turn off memory compression' -Cat 'System' -Risk 'Medium' -Exp -Desc 'Windows stops squeezing idle pages. Frees CPU time on machines with enough RAM.' -Note 'Experimental: on a PC with 8 GB or less it can make things slower.' -Detect {
-        (Get-MMAgent -ErrorAction SilentlyContinue).MemoryCompression -eq $false
+        if ($null -ne $script:MmAgent) { -not $script:MmAgent }
+        else { (Get-MMAgent -ErrorAction SilentlyContinue).MemoryCompression -eq $false }
     } -Apply {
         Disable-MMAgent -MemoryCompression -ErrorAction Stop
     } -Undo {
@@ -888,7 +1086,7 @@ $script:Tweaks = @(
     }
 
     New-Tweak -Id 'bloat-services' -Name 'Stop unused background services' -Cat 'System' -Risk 'Medium' -Desc 'Turns off Maps, Fax, Retail Demo and Remote Registry. A normal home PC does not need them.' -Detect {
-        (Get-Service MapsBroker -ErrorAction SilentlyContinue).StartType -eq 'Disabled'
+        (Get-SvcStart 'MapsBroker') -eq 'Disabled'
     } -Apply {
         foreach ($s in 'MapsBroker', 'Fax', 'RetailDemo', 'RemoteRegistry') { Set-Svc -Name $s -StartupType Disabled -Stop }
     } -Undo {
@@ -896,7 +1094,7 @@ $script:Tweaks = @(
     }
 
     New-Tweak -Id 'more-private-tasks' -Name 'Disable more reporting tasks' -Cat 'Privacy' -Risk 'Medium' -Desc 'Turns off the customer experience, disk diagnostic and error queue tasks.' -Detect {
-        $t = @(Get-AllTasks | Where-Object { $_.TaskPath -like '\Microsoft\Windows\Customer Experience Improvement Program\*' })
+        $t = @(Get-ReportTasks | Where-Object { $_.TaskPath -like '\Microsoft\Windows\Customer Experience Improvement Program\*' })
         ($t.Count -gt 0) -and (@($t | Where-Object { $_.State -ne 'Disabled' }).Count -eq 0)
     } -Apply {
         foreach ($path in '\Microsoft\Windows\Customer Experience Improvement Program\*', '\Microsoft\Windows\DiskDiagnostic\*', '\Microsoft\Windows\Windows Error Reporting\QueueReporting') {
@@ -983,7 +1181,11 @@ $script:Tweaks = @(
 
     # ---------------- more Network options ----------------
     New-Tweak -Id 'doh-cloudflare' -Name 'Encrypt DNS with Cloudflare DoH' -Cat 'Network' -Risk 'Medium' -Desc 'DNS questions travel inside HTTPS when the resolver supports it. No extra program needed.' -Note 'Windows 11 and late Windows 10 builds only.' -Detect {
-        @(Get-DnsClientDohServerAddress -ErrorAction SilentlyContinue | Where-Object { $_.ServerAddress -eq '1.1.1.1' -and $_.AutoUpgrade }).Count -gt 0
+        if ($script:DohServers) {
+            @($script:DohServers | Where-Object { $_.ServerAddress -eq '1.1.1.1' -and $_.AutoUpgrade }).Count -gt 0
+        } else {
+            @(Get-DnsClientDohServerAddress -ErrorAction SilentlyContinue | Where-Object { $_.ServerAddress -eq '1.1.1.1' -and $_.AutoUpgrade }).Count -gt 0
+        }
     } -Apply {
         Add-DnsClientDohServerAddress -ServerAddress '1.1.1.1' -DohTemplate 'https://cloudflare-dns.com/dns-query' -AllowFallbackToUdp $false -AutoUpgrade $true -ErrorAction Stop | Out-Null
         Add-DnsClientDohServerAddress -ServerAddress '1.0.0.1' -DohTemplate 'https://cloudflare-dns.com/dns-query' -AllowFallbackToUdp $false -AutoUpgrade $true -ErrorAction SilentlyContinue | Out-Null
@@ -993,7 +1195,7 @@ $script:Tweaks = @(
     }
 
     New-Tweak -Id 'tcp-extra' -Name 'Lower TCP retry wait' -Cat 'Network' -Risk 'Medium' -Exp -Desc 'A lost packet is resent after 2 seconds instead of 3 and timestamps are off.' -Note 'Experimental: a bad line can retry harder and feel heavier.' -Detect {
-        $g = (netsh int tcp show global) -join "`n"
+        $g = if ($script:NetshTcp) { $script:NetshTcp } else { (netsh int tcp show global) -join "`n" }
         $g -match 'Timestamps\s*:\s*disabled'
     } -Apply {
         & netsh int tcp set global timestamps=disabled 2>&1 | Out-Null
@@ -1004,7 +1206,8 @@ $script:Tweaks = @(
     }
 
     New-Tweak -Id 'nic-low-latency' -Name 'Network card low latency mode' -Cat 'Network' -Risk 'Medium' -Exp -Desc 'Turns off interrupt moderation, flow control, large send offload and green Ethernet where the card allows it.' -Note 'Experimental: the link drops for about a second while the card restarts. Wi-Fi may reconnect.' -Detect {
-        $props = @(Get-NetAdapterAdvancedProperty -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -match 'Interrupt Moderation|Energy-Efficient|Green Ethernet|Large Send Offload|Flow Control' -and (@($_.ValidDisplayValues) -contains 'Disabled') })
+        $all = if ($script:NetProps) { @($script:NetProps) } else { @(Get-NetAdapterAdvancedProperty -ErrorAction SilentlyContinue) }
+        $props = @($all | Where-Object { $_.DisplayName -match $script:NetPropPattern -and (@($_.ValidDisplayValues) -contains 'Disabled') })
         ($props.Count -gt 0) -and (@($props | Where-Object { $_.DisplayValue -eq 'Disabled' }).Count -eq $props.Count)
     } -Apply {
         $props = @(Get-NetAdapterAdvancedProperty -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -match 'Interrupt Moderation|Energy-Efficient|Green Ethernet|Large Send Offload|Flow Control' })
@@ -1134,21 +1337,21 @@ $script:GameOptions = @(
     [pscustomobject]@{
         Id = 'dpi'; Name = 'Ignore display scaling'; Level = 25; Risk = 'Medium'; Exp = $true
         Desc = 'The game draws at its own size. Windows stops stretching it for your desktop scale.'
-        Detect = { param($g) "$(Get-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers' $g.Exe)" -match 'HIGHDPIAWARE' }
+        Detect = { param($g) "$($script:CompatFlags[$g.Exe])" -match 'HIGHDPIAWARE' }
         Apply = { param($g) Set-AppCompatFlag -Exe $g.Exe -Flag 'HIGHDPIAWARE' }
         Undo = { param($g) Remove-AppCompatFlag -Exe $g.Exe -Flag 'HIGHDPIAWARE' }
     }
     [pscustomobject]@{
         Id = 'fsopt'; Name = 'Fullscreen optimizations off'; Level = 40; Risk = 'Low'; Exp = $false
         Desc = 'Stops Windows from stretching the game window. Many games feel sharper and alt-tab faster.'
-        Detect = { param($g) "$(Get-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers' $g.Exe)" -match 'DISABLEDXMAXIMIZEDWINDOWEDMODE' }
+        Detect = { param($g) "$($script:CompatFlags[$g.Exe])" -match 'DISABLEDXMAXIMIZEDWINDOWEDMODE' }
         Apply = { param($g) Set-AppCompatFlag -Exe $g.Exe -Flag 'DISABLEDXMAXIMIZEDWINDOWEDMODE' }
         Undo = { param($g) Remove-AppCompatFlag -Exe $g.Exe -Flag 'DISABLEDXMAXIMIZEDWINDOWEDMODE' }
     }
     [pscustomobject]@{
         Id = 'gpu-pref'; Name = 'High performance GPU'; Level = 55; Risk = 'Low'; Exp = $false
         Desc = 'On a laptop with two graphics chips, this game always uses the stronger one.'
-        Detect = { param($g) "$(Get-RegValue 'HKCU:\SOFTWARE\Microsoft\DirectX\UserGpuPreferences' $g.Exe)" -match 'GpuPreference=2' }
+        Detect = { param($g) "$($script:GpuPrefs[$g.Exe])" -match 'GpuPreference=2' }
         Apply = { param($g) Set-RegValue 'HKCU:\SOFTWARE\Microsoft\DirectX\UserGpuPreferences' $g.Exe 'GpuPreference=2;' -Kind String }
         Undo = { param($g) Remove-RegValue 'HKCU:\SOFTWARE\Microsoft\DirectX\UserGpuPreferences' $g.Exe }
     }
@@ -1173,28 +1376,28 @@ $script:GameOptions = @(
     [pscustomobject]@{
         Id = 'cpu-priority'; Name = 'High CPU priority'; Level = 80; Risk = 'Medium'; Exp = $true
         Desc = 'Windows gives this game more CPU time than your other apps.'
-        Detect = { param($g) (Get-RegValue ("HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\{0}\PerfOptions" -f $g.ExeName) 'CpuPriorityClass') -eq 3 }
+        Detect = { param($g) $script:Ifeo[$g.ExeName]['CpuPriorityClass'] -eq 3 }
         Apply = { param($g) Set-RegValue ("HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\{0}\PerfOptions" -f $g.ExeName) 'CpuPriorityClass' 3 }
         Undo = { param($g) Remove-RegValue ("HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\{0}\PerfOptions" -f $g.ExeName) 'CpuPriorityClass' }
     }
     [pscustomobject]@{
         Id = 'io-priority'; Name = 'High disk priority'; Level = 88; Risk = 'Medium'; Exp = $true
         Desc = 'The game gets disk access before background work, which cuts loading hitches.'
-        Detect = { param($g) (Get-RegValue ("HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\{0}\PerfOptions" -f $g.ExeName) 'IoPriority') -eq 3 }
+        Detect = { param($g) $script:Ifeo[$g.ExeName]['IoPriority'] -eq 3 }
         Apply = { param($g) Set-RegValue ("HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\{0}\PerfOptions" -f $g.ExeName) 'IoPriority' 3 }
         Undo = { param($g) Remove-RegValue ("HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\{0}\PerfOptions" -f $g.ExeName) 'IoPriority' }
     }
     [pscustomobject]@{
         Id = 'mem-priority'; Name = 'Keep in memory'; Level = 92; Risk = 'Medium'; Exp = $true
         Desc = 'Windows is less likely to push the game out of RAM while you play.'
-        Detect = { param($g) (Get-RegValue ("HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\{0}\PerfOptions" -f $g.ExeName) 'PagePriority') -eq 5 }
+        Detect = { param($g) $script:Ifeo[$g.ExeName]['PagePriority'] -eq 5 }
         Apply = { param($g) Set-RegValue ("HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\{0}\PerfOptions" -f $g.ExeName) 'PagePriority' 5 }
         Undo = { param($g) Remove-RegValue ("HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\{0}\PerfOptions" -f $g.ExeName) 'PagePriority' }
     }
     [pscustomobject]@{
         Id = 'run-as-admin'; Name = 'Run as administrator'; Level = 100; Risk = 'Medium'; Exp = $true
         Desc = 'The game starts with full rights. Some anti-cheats and overlay tools stop working when you do this.'
-        Detect = { param($g) "$(Get-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers' $g.Exe)" -match 'RUNASADMIN' }
+        Detect = { param($g) "$($script:CompatFlags[$g.Exe])" -match 'RUNASADMIN' }
         Apply = { param($g) Set-AppCompatFlag -Exe $g.Exe -Flag 'RUNASADMIN' }
         Undo = { param($g) Remove-AppCompatFlag -Exe $g.Exe -Flag 'RUNASADMIN' }
     }
@@ -2293,18 +2496,80 @@ function Flash-Card {
     $timer.Start()
 }
 
-function Get-AllTasks {
-    if ($null -eq $script:AllTasks) { $script:AllTasks = @(Get-ScheduledTask -ErrorAction SilentlyContinue) }
+function Get-SvcStart {
+    param([string]$Name)
+    if ($script:ServiceStart) {
+        $p = $script:ServiceStart.PSObject.Properties[$Name]
+        if ($p) { return $p.Value }
+    }
+    return (Get-Service -Name $Name -ErrorAction SilentlyContinue).StartType
+}
+
+function Get-ReportTasks {
+    if ($null -ne $script:AllTasks) { return $script:AllTasks }
+    # Reading the task XML files is much faster than the scheduled task CIM
+    # query. Enabled=false is exactly what Disable-ScheduledTask writes.
+    $items = New-Object System.Collections.ArrayList
+    $root = Join-Path $env:SystemRoot 'System32\Tasks'
+    $folders = @(
+        '\Microsoft\Windows\Application Experience',
+        '\Microsoft\Windows\Customer Experience Improvement Program'
+    )
+    $complete = $true
+    foreach ($path in $folders) {
+        $full = Join-Path $root $path.TrimStart('\')
+        if (-not (Test-Path -LiteralPath $full)) { continue }
+        foreach ($file in @(Get-ChildItem -LiteralPath $full -File -ErrorAction SilentlyContinue)) {
+            $state = 'Ready'
+            try {
+                $doc = [xml](Get-Content -LiteralPath $file.FullName -Raw -ErrorAction Stop)
+                if ("$($doc.Task.Settings.Enabled)" -eq 'false') { $state = 'Disabled' }
+            } catch { $complete = $false }
+            [void]$items.Add([pscustomobject]@{
+                TaskName = $file.BaseName
+                TaskPath = ($path + '\' + $file.BaseName)
+                State = $state
+            })
+        }
+    }
+    if (-not $complete -or $items.Count -eq 0) {
+        $script:AllTasks = @(Get-ScheduledTask -ErrorAction SilentlyContinue)
+    } else {
+        $script:AllTasks = @($items)
+    }
     return $script:AllTasks
 }
 
 function Reset-DetectCache {
     $script:DetectCache = @{}
     $script:AllTasks = $null
-    $script:MpExclusions = @()
-    try { $script:MpExclusions = @((Get-MpPreference -ErrorAction Stop).ExclusionPath) } catch { }
-    $script:QosPolicies = @()
-    try { $script:QosPolicies = @(Get-NetQosPolicy -ErrorAction SilentlyContinue) } catch { }
+    $script:DetectSnapshot = $null
+    $script:ServiceStart = $null
+    $script:NetProps = $null
+    $script:DohServers = $null
+    $script:DnsClientAddresses = $null
+    $script:NetshTcp = $null
+    $script:NetshTeredo = $null
+    $script:MmAgent = $null
+    Start-DetectPrefetch
+    $snap = Get-DetectSnapshot
+    if ($snap) {
+        $script:ServiceStart = $snap.Services
+        if (@($snap.NetProps).Count -gt 0) { $script:NetProps = @($snap.NetProps) }
+        if (@($snap.Doh).Count -gt 0) { $script:DohServers = @($snap.Doh) }
+        if (@($snap.Dns).Count -gt 0) { $script:DnsClientAddresses = @($snap.Dns) }
+        if ($null -ne $snap.Mm) { $script:MmAgent = [bool]$snap.Mm }
+        if ($snap.Tcp) { $script:NetshTcp = "$($snap.Tcp)" }
+        if ($snap.Teredo) { $script:NetshTeredo = "$($snap.Teredo)" }
+        $script:MpExclusions = @($snap.Mp)
+        $script:QosPolicies = @($snap.Qos | ForEach-Object { [pscustomobject]@{ Name = "$_" } })
+    } else {
+        $script:MpExclusions = @()
+        try { $script:MpExclusions = @((Get-MpPreference -ErrorAction Stop).ExclusionPath) } catch { }
+        $script:QosPolicies = @()
+        try { $script:QosPolicies = @(Get-NetQosPolicy -ErrorAction SilentlyContinue) } catch { }
+    }
+    Update-GameDetectCaches
 }
 
 function Get-AppliedState {
@@ -2794,19 +3059,121 @@ function New-PingPanel {
     return $card
 }
 
+$script:ListQueue = $null
+$script:ListTimer = $null
+$script:ListBuilding = $false
+$script:ListBuildGames = $false
+$script:ListStart = $null
+$script:GameInitPending = $false
+
+function Begin-ListBuild {
+    if ($script:ListTimer) { $script:ListTimer.Stop() }
+    $script:ListBuilding = $false
+    $script:ListQueue = New-Object System.Collections.ArrayList
+    $script:ListPanel.Children.Clear()
+    $script:CardIndex = @{}
+}
+
+function Queue-ListEntry {
+    param([string]$Kind, $Value, [int]$Count = -1)
+    [void]$script:ListQueue.Add([pscustomobject]@{ Kind = $Kind; Value = $Value; Count = $Count })
+}
+
+function Prepare-ListState {
+    param($Items)
+    foreach ($t in @($Items)) {
+        if (-not $t.Detect) { continue }
+        $script:Applied[$t.Id] = Get-AppliedState $t
+    }
+}
+
+function Complete-ListBuild {
+    if (-not $script:ListBuilding) { return }
+    $script:ListBuilding = $false
+    if ($script:ListTimer) { $script:ListTimer.Stop() }
+    Update-SelectionCounter
+    if ($script:ListStart) {
+        $ms = $script:ListStart.ElapsedMilliseconds
+        if ($ms -gt 250) {
+            if ($script:ListBuildGames) { Write-Log ("Games built in {0} ms" -f $ms) }
+            else { Write-Log ("List built in {0} ms" -f $ms) }
+        }
+    }
+    $window.Dispatcher.BeginInvoke([Action]{ $script:Scroll.ScrollToTop() }, [System.Windows.Threading.DispatcherPriority]::ContextIdle) | Out-Null
+    if (-not $script:Busy -and $script:Status -and $script:Status.Text -eq 'Reading this PC...') {
+        $script:Status.Text = 'Scan done. Tick the changes you want, then press Apply.'
+    }
+    if ($script:GameInitPending) {
+        $script:GameInitPending = $false
+        $window.Dispatcher.BeginInvoke([Action]{
+            if (-not $script:GamesReady) {
+                if ($script:Status) { $script:Status.Text = 'Looking for installed games...' }
+                try { Initialize-Games } catch { Write-Log ('Game scan failed: ' + $_.Exception.Message) 'error' }
+                Update-Chrome
+                if ($script:Filter -eq 'Games') { Show-Games }
+                if (-not $script:Busy -and $script:Status) { $script:Status.Text = 'Scan done. Tick the changes you want, then press Apply.' }
+            }
+        }, [System.Windows.Threading.DispatcherPriority]::Background) | Out-Null
+    }
+}
+
+function Invoke-ListChunk {
+    param([int]$Max = 2)
+    $n = 0
+    while ($script:ListBuilding -and $script:ListQueue.Count -gt 0 -and $n -lt $Max) {
+        $entry = $script:ListQueue[0]
+        $script:ListQueue.RemoveAt(0)
+        switch ($entry.Kind) {
+            'header' { [void]$script:ListPanel.Children.Add((New-RuleHeader $entry.Value $entry.Count)) }
+            'ping' { [void]$script:ListPanel.Children.Add((New-PingPanel)) }
+            'card' {
+                $cardObj = @(New-Card $entry.Value)
+                if ($cardObj.Count -eq 0) { Write-Log "Card build returned nothing for $($entry.Value.Id)" 'warn' }
+                else { [void]$script:ListPanel.Children.Add($cardObj[-1]) }
+            }
+            'game' { [void]$script:ListPanel.Children.Add((New-GameCard $entry.Value)) }
+        }
+        $n++
+    }
+    if ($script:ListQueue.Count -eq 0) { Complete-ListBuild; return $false }
+    return $true
+}
+
+function Start-ListBuild {
+    param([switch]$Games)
+    $script:ListBuildGames = [bool]$Games
+    $script:ListStart = [System.Diagnostics.Stopwatch]::StartNew()
+    $script:ListBuilding = $true
+    if (-not $script:ListTimer) {
+        $script:ListTimer = New-Object System.Windows.Threading.DispatcherTimer
+        $script:ListTimer.Interval = [TimeSpan]::FromMilliseconds(1)
+        $script:ListTimer.Add_Tick({
+            $max = if ($script:ListBuildGames) { 1 } else { 8 }
+            try { [void](Invoke-ListChunk -Max $max) }
+            catch {
+                Write-Log ('List build failed: ' + $_.Exception.Message) 'error'
+                $script:ListBuilding = $false
+                $script:ListTimer.Stop()
+            }
+        })
+    }
+    if ($SmokeTest -or $SliderTest -or $SearchTest) {
+        [void](Invoke-ListChunk -Max 100000)
+        return
+    }
+    if ($script:ListQueue.Count -eq 0) { Complete-ListBuild; return }
+    $script:ListTimer.Start()
+}
+
 function Show-List {
-    $sw = [System.Diagnostics.Stopwatch]::StartNew()
     Show-List-Core
-    if ($sw.ElapsedMilliseconds -gt 250) { Write-Log ("List built in {0} ms" -f $sw.ElapsedMilliseconds) }
 }
 
 function Show-List-Core {
-    $script:ListPanel.Children.Clear()
-    $script:CardIndex = @{}
     if ($script:Filter -eq 'Games') { Show-Games; return }
+    Begin-ListBuild
 
     if ($script:Search) {
-        if ($script:Filter -eq 'Ping') { [void]$script:ListPanel.Children.Add((New-PingPanel)) }
         $needle = $script:Search.ToLower()
         $pool = if ($script:Filter -eq 'All') { $script:Tweaks } else { @($script:Tweaks | Where-Object { $_.Cat -eq $script:Filter }) }
         $hits = @($pool | Where-Object { $_.Name.ToLower().Contains($needle) -or $_.Desc.ToLower().Contains($needle) })
@@ -2842,13 +3209,11 @@ function Show-List-Core {
             Update-SelectionCounter
             return
         }
-        [void]$script:ListPanel.Children.Add((New-RuleHeader ('Matches for "{0}"' -f $script:Search) $hits.Count))
-        foreach ($t in $hits) {
-            $cardObj = @(New-Card $t)
-            if ($cardObj.Count -eq 0) { Write-Log "Card build returned nothing for $($t.Id)" 'warn'; continue }
-            [void]$script:ListPanel.Children.Add($cardObj[-1])
-        }
-        Update-SelectionCounter
+        if ($script:Filter -eq 'Ping') { Queue-ListEntry -Kind 'ping' }
+        Prepare-ListState $hits
+        Queue-ListEntry -Kind 'header' -Value ('Matches for "{0}"' -f $script:Search) -Count $hits.Count
+        foreach ($t in $hits) { Queue-ListEntry -Kind 'card' -Value $t }
+        Start-ListBuild
         return
     }
 
@@ -2865,28 +3230,28 @@ function Show-List-Core {
 
     foreach ($cat in $cats) {
         if ($cat -eq 'Ping') {
-            [void]$script:ListPanel.Children.Add((New-PingPanel))
+            Queue-ListEntry -Kind 'ping'
             continue
         }
 
         $items = @($script:Tweaks | Where-Object { $_.Cat -eq $cat })
         if ($items.Count -eq 0) { continue }
 
-        [void]$script:ListPanel.Children.Add((New-RuleHeader $cat $items.Count))
-
-        foreach ($t in $items) {
-            $cardObj = @(New-Card $t)
-            if ($cardObj.Count -eq 0) { Write-Log "Card build returned nothing for $($t.Id)" 'warn'; continue }
-            [void]$script:ListPanel.Children.Add($cardObj[-1])
-        }
+        Prepare-ListState $items
+        Queue-ListEntry -Kind 'header' -Value $cat -Count $items.Count
+        foreach ($t in $items) { Queue-ListEntry -Kind 'card' -Value $t }
     }
-    Update-SelectionCounter
-    $window.Dispatcher.BeginInvoke([Action]{ $script:Scroll.ScrollToTop() }, [System.Windows.Threading.DispatcherPriority]::ContextIdle) | Out-Null
+    Start-ListBuild
 }
 
 function Set-Nav {
     param([string]$Tag)
     $script:Filter = $Tag
+    if ($Tag -eq 'Games' -and -not $script:GamesReady) {
+        if ($script:Status) { $script:Status.Text = 'Looking for installed games...' }
+        try { Initialize-Games } catch { Write-Log ('Game scan failed: ' + $_.Exception.Message) 'error' }
+        Update-Chrome
+    }
     foreach ($n in 'NavAll', 'NavSystem', 'NavPrivacy', 'NavNetwork', 'NavGames', 'NavPing', 'NavVisual', 'NavRegistry', 'NavMaintenance') {
         $b = $window.FindName($n)
         if ($b.Tag -eq $Tag) {
@@ -3301,6 +3666,58 @@ function Find-GameExe {
 }
 
 $script:GamesPath = Join-Path $script:Root 'games.json'
+
+function Update-GameDetectCaches {
+    $script:CompatFlags = @{}
+    $script:GpuPrefs = @{}
+    $script:Ifeo = @{}
+    # The registry provider takes about 70 ms to open a key that does not exist.
+    # The .NET registry calls below return in a few milliseconds.
+    try {
+        $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('SOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers')
+        if ($key) {
+            foreach ($n in $key.GetValueNames()) { $script:CompatFlags[$n] = "$($key.GetValue($n))" }
+            $key.Dispose()
+        }
+    } catch { }
+    try {
+        $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('SOFTWARE\Microsoft\DirectX\UserGpuPreferences')
+        if ($key) {
+            foreach ($n in $key.GetValueNames()) { $script:GpuPrefs[$n] = "$($key.GetValue($n))" }
+            $key.Dispose()
+        }
+    } catch { }
+    $rows = @{}
+    foreach ($g in @($script:Games)) {
+        if (-not $g.ExeName) { continue }
+        $rows[$g.ExeName.ToLower()] = @{ CpuPriorityClass = $null; IoPriority = $null; PagePriority = $null }
+    }
+    if ($rows.Count -gt 0) {
+        try {
+            $base = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options')
+            if ($base) {
+                foreach ($exe in @($base.GetSubKeyNames())) {
+                    $key = $exe.ToLower()
+                    if (-not $rows.ContainsKey($key)) { continue }
+                    $perf = $base.OpenSubKey($exe + '\PerfOptions')
+                    if ($perf) {
+                        foreach ($n in 'CpuPriorityClass', 'IoPriority', 'PagePriority') {
+                            $v = $perf.GetValue($n)
+                            if ($null -ne $v) { $rows[$key][$n] = $v }
+                        }
+                        $perf.Dispose()
+                    }
+                }
+                $base.Dispose()
+            }
+        } catch { }
+    }
+    foreach ($g in @($script:Games)) {
+        if (-not $g.ExeName) { continue }
+        $script:Ifeo[$g.ExeName] = $rows[$g.ExeName.ToLower()]
+    }
+}
+
 function Save-GameCache {
     try {
         $rows = @(foreach ($g in @($script:Games)) {
@@ -3315,8 +3732,9 @@ function Save-GameCache {
 
 function Load-GameCache {
     if (-not (Test-Path -LiteralPath $script:GamesPath)) { return $false }
+    if (-not $script:SteamRoot) { $script:SteamRoot = Get-RegValue 'HKCU:\SOFTWARE\Valve\Steam' 'SteamPath' }
     try {
-        $list = Get-Content -LiteralPath $script:GamesPath -Raw -ErrorAction Stop | ConvertFrom-Json
+        $list = Get-Content -LiteralPath $script:GamesPath -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json
         $list = @($list | Where-Object { $_.Id -and $_.Name -and $_.Folder -and (Test-Path -LiteralPath $_.Folder) } | ForEach-Object {
             [pscustomobject]@{
                 Id = $_.Id; Name = $_.Name; Folder = $_.Folder; Exe = $_.Exe
@@ -3332,6 +3750,17 @@ function Load-GameCache {
 function Initialize-Games {
     if (Load-GameCache) {
         Write-Log ("Games loaded from cache: {0}" -f $script:Games.Count)
+        try {
+            $check = [System.Diagnostics.Stopwatch]::StartNew()
+            $newGames = @(Find-NewGames)
+            if ($check.ElapsedMilliseconds -gt 250) { Write-Log ("New game check: {0} ms" -f $check.ElapsedMilliseconds) }
+            if ($newGames.Count -gt 0) {
+                Write-Log ("New game(s) found: {0}" -f (($newGames | ForEach-Object { $_.Name }) -join ', '))
+                Show-Toast ("Found {0} new game(s)." -f $newGames.Count)
+            }
+        } catch {
+            Write-Log ('New game check failed: ' + $_.Exception.Message) 'warn'
+        }
     } else {
         $script:Games = @(Get-InstalledGames)
         Save-GameCache
@@ -3341,6 +3770,125 @@ function Initialize-Games {
     Restore-SavedGameTicks
     $script:GamesReady = $true
     Write-Log ("Counts: base {0}, game {1}, active {2}, options per game {3}" -f $script:Tweaks.Count, $script:GameTweaks.Count, $script:Active.Count, $script:GameOptions.Count)
+}
+
+function Get-GameCandidates {
+    param([switch]$Fast)
+    $list = New-Object System.Collections.ArrayList
+
+    # Steam libraries
+    $steam = Get-RegValue 'HKCU:\SOFTWARE\Valve\Steam' 'SteamPath'
+    $script:SteamRoot = $steam
+    $libs = @()
+    if ($steam) {
+        $vdf = Join-Path $steam 'steamapps\libraryfolders.vdf'
+        if (Test-Path -LiteralPath $vdf) {
+            $raw = Get-Content -LiteralPath $vdf -Raw
+            foreach ($m in [regex]::Matches($raw, '"path"\s+"([^"]+)"')) {
+                $p = $m.Groups[1].Value -replace '\\\\', '\'
+                if ($p -match 'steamapps$') { $libs += $p } else { $libs += (Join-Path $p 'steamapps') }
+            }
+        }
+        $libs += (Join-Path $steam 'steamapps')
+    } else {
+        $libs += 'C:\Program Files (x86)\Steam\steamapps'
+    }
+    $appMap = @{}
+    if (-not $Fast) {
+        foreach ($lib in @($libs | Select-Object -Unique)) {
+            foreach ($man in @(Get-ChildItem -Path (Join-Path $lib '*.acf') -File -ErrorAction SilentlyContinue)) {
+                $txt = Get-Content -LiteralPath $man.FullName -Raw -ErrorAction SilentlyContinue
+                if (-not $txt) { continue }
+                $aid = if ($txt -match '"appid"\s+"(\d+)"') { $matches[1] } else { $null }
+                $dir = if ($txt -match '"installdir"\s+"([^"]+)"') { $matches[1] } else { $null }
+                if ($aid -and $dir) { $appMap[$dir.ToLower()] = $aid }
+            }
+        }
+    }
+    foreach ($lib in @($libs | Select-Object -Unique)) {
+        $common = Join-Path $lib 'common'
+        if (-not (Test-Path -LiteralPath $common)) { continue }
+        foreach ($d in @(Get-ChildItem -LiteralPath $common -Directory -ErrorAction SilentlyContinue)) {
+            [void]$list.Add([pscustomobject]@{
+                Name = $d.Name; Folder = $d.FullName; Launcher = 'Steam'; AppId = "$($appMap[$d.Name.ToLower()])"; Library = $lib
+            })
+        }
+    }
+
+    # Epic
+    $epic = 'C:\ProgramData\Epic\EpicGamesLauncher\Data\Manifests'
+    if (Test-Path -LiteralPath $epic) {
+        foreach ($f in @(Get-ChildItem -LiteralPath $epic -Filter *.item -File -ErrorAction SilentlyContinue)) {
+            try {
+                $j = Get-Content -LiteralPath $f.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
+                if ($j.DisplayName -and $j.InstallLocation) {
+                    [void]$list.Add([pscustomobject]@{
+                        Name = $j.DisplayName; Folder = $j.InstallLocation; Launcher = 'Epic'; AppId = ''
+                    })
+                }
+            } catch { }
+        }
+    }
+
+    # Roblox
+    $rl = Join-Path $env:LOCALAPPDATA 'Roblox\Versions'
+    if (Test-Path -LiteralPath $rl) {
+        foreach ($d in @(Get-ChildItem -LiteralPath $rl -Directory -ErrorAction SilentlyContinue)) {
+            if (Test-Path -LiteralPath (Join-Path $d.FullName 'RobloxPlayerBeta.exe')) {
+                [void]$list.Add([pscustomobject]@{
+                    Name = 'Roblox'; Folder = $d.FullName; Launcher = 'Roblox'; AppId = ''
+                })
+            }
+        }
+    }
+    return @($list)
+}
+
+function Get-SteamAppId {
+    param([string]$Library, [string]$Name)
+    foreach ($man in @(Get-ChildItem -LiteralPath $Library -Filter *.acf -File -ErrorAction SilentlyContinue)) {
+        $txt = Get-Content -LiteralPath $man.FullName -Raw -ErrorAction SilentlyContinue
+        if (-not $txt) { continue }
+        $dir = if ($txt -match '"installdir"\s+"([^"]+)"') { $matches[1] } else { $null }
+        if ($dir -ne $Name) { continue }
+        if ($txt -match '"appid"\s+"(\d+)"') { return $matches[1] }
+    }
+    return ''
+}
+
+function Find-NewGames {
+    $knownFolders = @{}
+    $knownIds = @{}
+    foreach ($g in @($script:Games)) {
+        $folder = "$($g.Folder)".TrimEnd('\')
+        $knownFolders[$folder.ToLower()] = $true
+        $knownIds["$($g.Id)"] = $true
+    }
+    $added = New-Object System.Collections.ArrayList
+    $candidates = @(Get-GameCandidates -Fast) + @(Get-GameScanCandidates -WaitMs 1500)
+    foreach ($c in $candidates) {
+        $folder = "$($c.Folder)"
+        if (-not $folder -or -not (Test-Path -LiteralPath $folder)) { continue }
+        try { $folder = [System.IO.Path]::GetFullPath($folder).TrimEnd('\') } catch { continue }
+        if ($knownFolders.ContainsKey($folder.ToLower())) { continue }
+        $id = ("$($c.Name)" -replace '[^a-zA-Z0-9]', '').ToLower()
+        if (-not $id -or $script:GameBlocklist -contains $id -or $knownIds.ContainsKey($id)) { continue }
+        $exe = Find-GameExe -Folder $folder
+        if (-not $exe) { continue }
+        $appId = "$($c.AppId)"
+        if (-not $appId -and $c.Launcher -eq 'Steam' -and $c.Library) { $appId = Get-SteamAppId -Library $c.Library -Name $c.Name }
+        $knownFolders[$folder.ToLower()] = $true
+        $knownIds[$id] = $true
+        [void]$added.Add([pscustomobject]@{
+            Id = $id; Name = "$($c.Name)"; Folder = $folder; Exe = $exe
+            ExeName = (Split-Path -Leaf $exe); Launcher = "$($c.Launcher)"; AppId = $appId
+        })
+    }
+    if ($added.Count -gt 0) {
+        $script:Games = @($script:Games) + @($added)
+        Save-GameCache
+    }
+    return @($added)
 }
 
 function Get-InstalledGames {
@@ -3369,103 +3917,44 @@ function Get-InstalledGames {
         })
     }
 
-    # Steam libraries
-    $steam = Get-RegValue 'HKCU:\SOFTWARE\Valve\Steam' 'SteamPath'
-    $script:SteamRoot = $steam
-    $libs = @()
-    if ($steam) {
-        $vdf = Join-Path $steam 'steamapps\libraryfolders.vdf'
-        if (Test-Path -LiteralPath $vdf) {
-            $raw = Get-Content -LiteralPath $vdf -Raw
-            foreach ($m in [regex]::Matches($raw, '"path"\s+"([^"]+)"')) {
-                $p = $m.Groups[1].Value -replace '\\\\', '\'
-                if ($p -match 'steamapps$') { $libs += $p } else { $libs += (Join-Path $p 'steamapps') }
-            }
-        }
-        $libs += (Join-Path $steam 'steamapps')
-    } else {
-        $libs += 'C:\Program Files (x86)\Steam\steamapps'
-    }
-    $appMap = @{}
-    foreach ($lib in @($libs | Select-Object -Unique)) {
-        foreach ($man in @(Get-ChildItem -Path (Join-Path $lib '*.acf') -File -ErrorAction SilentlyContinue)) {
-            $txt = Get-Content -LiteralPath $man.FullName -Raw -ErrorAction SilentlyContinue
-            if (-not $txt) { continue }
-            $aid = if ($txt -match '"appid"\s+"(\d+)"') { $matches[1] } else { $null }
-            $dir = if ($txt -match '"installdir"\s+"([^"]+)"') { $matches[1] } else { $null }
-            if ($aid -and $dir) { $appMap[$dir.ToLower()] = $aid }
-        }
-    }
-    foreach ($lib in @($libs | Select-Object -Unique)) {
-        $common = Join-Path $lib 'common'
-        if (-not (Test-Path -LiteralPath $common)) { continue }
-        foreach ($d in @(Get-ChildItem -LiteralPath $common -Directory -ErrorAction SilentlyContinue)) {
-            Add-Found -Name $d.Name -Folder $d.FullName -Launcher 'Steam' -AppId "$($appMap[$d.Name.ToLower()])"
-        }
+    foreach ($c in @(Get-GameCandidates)) {
+        Add-Found -Name $c.Name -Folder $c.Folder -Launcher $c.Launcher -AppId "$($c.AppId)"
     }
 
-    # Epic
-    $epic = 'C:\ProgramData\Epic\EpicGamesLauncher\Data\Manifests'
-    if (Test-Path -LiteralPath $epic) {
-        foreach ($f in @(Get-ChildItem -LiteralPath $epic -Filter *.item -File -ErrorAction SilentlyContinue)) {
-            try {
-                $j = Get-Content -LiteralPath $f.FullName -Raw | ConvertFrom-Json
-                Add-Found -Name $j.DisplayName -Folder $j.InstallLocation -Launcher 'Epic'
-            } catch { }
-        }
-    }
-
-    # Roblox
-    $rl = Join-Path $env:LOCALAPPDATA 'Roblox\Versions'
-    if (Test-Path -LiteralPath $rl) {
-        foreach ($d in @(Get-ChildItem -LiteralPath $rl -Directory -ErrorAction SilentlyContinue)) {
-            if (Test-Path -LiteralPath (Join-Path $d.FullName 'RobloxPlayerBeta.exe')) {
-                Add-Found -Name 'Roblox' -Folder $d.FullName -Launcher 'Roblox'
-            }
-        }
-    }
-
-    # App list, limited to known game folders
-    $roots = @(
-        'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
-        'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*',
-        'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'
-    )
-    $hints = 'steamapps', 'Epic Games', 'Ubisoft Game Launcher\games', 'Riot Games', 'Battle.net', 'Origin Games', 'GOG Games', 'XboxGames'
-    foreach ($r in $roots) {
-        foreach ($app in @(Get-ItemProperty $r -ErrorAction SilentlyContinue)) {
-            if (-not $app.InstallLocation -or -not $app.DisplayName) { continue }
-            $loc = $app.InstallLocation.TrimEnd('\')
-            $isGame = $false
-            foreach ($h in $hints) { if ($loc -like "*$h*") { $isGame = $true; break } }
-            if (-not $isGame) { continue }
-            $launcher = 'Launcher'
-            if ($loc -like '*steamapps*') { $launcher = 'Steam' }
-            elseif ($loc -like '*Epic*') { $launcher = 'Epic' }
-            elseif ($loc -like '*Ubisoft*') { $launcher = 'Ubisoft' }
-            elseif ($loc -like '*Riot*') { $launcher = 'Riot' }
-            Add-Found -Name $app.DisplayName -Folder $loc -Launcher $launcher
-        }
+    foreach ($c in @(Get-GameScanCandidates)) {
+        Add-Found -Name $c.Name -Folder $c.Folder -Launcher $c.Launcher -AppId "$($c.AppId)"
     }
 
     return @($found | Sort-Object Name)
 }
 
 function Build-GameTweaks {
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
     $list = New-Object System.Collections.ArrayList
     foreach ($g in $script:Games) {
         foreach ($opt in $script:GameOptions) {
-            $t = New-Tweak -Id ("game|{0}|{1}" -f $g.Id, $opt.Id) -Name ("{0} - {1}" -f $opt.Name, $g.Name) -Cat 'Games' -Risk $opt.Risk -Exp:$opt.Exp -Desc $opt.Desc
-            $t | Add-Member -NotePropertyName Game -NotePropertyValue $g -Force
-            $t | Add-Member -NotePropertyName Option -NotePropertyValue $opt -Force
-            $t | Add-Member -NotePropertyName Detect -NotePropertyValue { param($x) & $x.Option.Detect $x.Game } -Force
-            $t | Add-Member -NotePropertyName Apply -NotePropertyValue { param($x) & $x.Option.Apply $x.Game } -Force
-            $t | Add-Member -NotePropertyName Undo -NotePropertyValue { param($x) & $x.Option.Undo $x.Game } -Force
+            $t = [pscustomobject]@{
+                Id = ("game|{0}|{1}" -f $g.Id, $opt.Id)
+                Name = ("{0} - {1}" -f $opt.Name, $g.Name)
+                Cat = 'Games'
+                Desc = $opt.Desc
+                Risk = $opt.Risk
+                Exp = [bool]$opt.Exp
+                OneShot = $false
+                Note = ''
+                Game = $g
+                Option = $opt
+                Detect = { param($x) & $x.Option.Detect $x.Game }
+                Apply = { param($x) & $x.Option.Apply $x.Game }
+                Undo = { param($x) & $x.Option.Undo $x.Game }
+            }
             [void]$list.Add($t)
         }
     }
     $script:GameTweaks = @($list)
     $script:Active = @($script:Tweaks) + @($script:GameTweaks)
+    Update-GameDetectCaches
+    if ($sw.ElapsedMilliseconds -gt 250) { Write-Log ("Game tweaks: {0} ms" -f $sw.ElapsedMilliseconds) }
 }
 
 function New-GameCard {
@@ -3738,8 +4227,7 @@ function Get-GameArt {
 }
 
 function Show-Games {
-    $script:ListPanel.Children.Clear()
-    $script:CardIndex = @{}
+    Begin-ListBuild
 
     $head = New-Object System.Windows.Controls.StackPanel
     $head.Margin = [System.Windows.Thickness]::new(0, 0, 0, 4)
@@ -3840,9 +4328,9 @@ function Show-Games {
         return
     }
 
-    foreach ($g in $script:Games) { [void]$script:ListPanel.Children.Add((New-GameCard $g)) }
-    Update-SelectionCounter
-    $window.Dispatcher.BeginInvoke([Action]{ $script:Scroll.ScrollToTop() }, [System.Windows.Threading.DispatcherPriority]::ContextIdle) | Out-Null
+    Prepare-ListState $script:GameTweaks
+    foreach ($g in $script:Games) { Queue-ListEntry -Kind 'game' -Value $g }
+    Start-ListBuild -Games
 }
 
 # ---------------------------------------------------------------- wiring
@@ -4088,6 +4576,7 @@ function Invoke-PaletteItem {
             $script:SuppressSearch = $false
             $script:SearchHint.Visibility = 'Visible'
             Set-Nav $it.Cat
+            if ($script:ListBuilding) { [void](Invoke-ListChunk -Max 100000) }
             $c = $script:CardIndex[$it.Id]
             if ($c) {
                 $c.BringIntoView()
@@ -4174,23 +4663,17 @@ if ($SmokeTest -or $SliderTest) {
             Reset-DetectCache
             if ($script:StartTab -eq 'Games' -and -not $script:GamesReady) {
                 try { Initialize-Games } catch { Write-Log ('Game scan failed: ' + $_.Exception.Message) 'error' }
+            } elseif (-not $script:GamesReady) {
+                $script:GameInitPending = $true
             }
             Set-Nav $script:StartTab
             Write-Log ("{0} tweaks ready. Log file: {1}" -f $script:Active.Count, $script:LogPath)
         }
-        if (-not $script:GamesReady) {
-            $script:Status.Text = 'Looking for installed games...'
-            DoEvents
-            try {
-                Initialize-Games
-                if ($script:Filter -eq 'Games') { Show-Games }
-            } catch {
-                Write-Log ('Game scan failed: ' + $_.Exception.Message) 'error'
-            }
-        }
         Update-Chrome
         $window.Dispatcher.BeginInvoke([Action]{ $script:Scroll.ScrollToTop() }, [System.Windows.Threading.DispatcherPriority]::Background) | Out-Null
-        $script:Status.Text = 'Scan done. Tick the changes you want, then press Apply.'
+        if ($script:Status -and -not $script:ListBuilding -and -not $script:GameInitPending) {
+            $script:Status.Text = 'Scan done. Tick the changes you want, then press Apply.'
+        }
     })
 }
 
