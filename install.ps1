@@ -2,7 +2,7 @@
     Installs Jordans PC Optimizer for the current user and adds the "jpo" command.
 
     From the web:
-        irm https://github.com/iipremiumbuildii-prog/jordans-pc-optimizer/raw/main/install.ps1 | iex
+        irm https://raw.githubusercontent.com/iipremiumbuildii-prog/jordans-pc-optimizer/refs/heads/main/install.ps1 | iex
 
     From a copy of this folder:
         powershell -ExecutionPolicy Bypass -File .\install.ps1
@@ -19,7 +19,7 @@ param([switch]$Uninstall)
 
 & {
     $ErrorActionPreference = 'Stop'
-    $rawBase = 'https://raw.githubusercontent.com/iipremiumbuildii-prog/jordans-pc-optimizer/main'
+    $rawBase = 'https://raw.githubusercontent.com/iipremiumbuildii-prog/jordans-pc-optimizer/refs/heads/main'
     $installDir = Join-Path $env:LOCALAPPDATA 'Programs\JordansPCOptimizer'
     $shimDir = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps'
     $shim = Join-Path $shimDir 'jpo.vbs'

@@ -9,7 +9,7 @@ misbehave on some PCs.
 In PowerShell on Windows 10 or 11:
 
 ```
-irm https://github.com/iipremiumbuildii-prog/jordans-pc-optimizer/raw/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/iipremiumbuildii-prog/jordans-pc-optimizer/refs/heads/main/install.ps1 | iex
 ```
 
 This downloads the app from the public repository, installs it for your user, and adds the `jpo`
