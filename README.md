@@ -1,18 +1,30 @@
 # Jordans PC Optimizer
 
-A Windows tweak and network panel in one PowerShell file. Warm graphite, safety amber, real
-numbers. Every change is a checkbox with a consequence written next to it, and a tag when it can
-misbehave on some PCs.
+A Windows tweak, app installer, GPU tuning and network panel in one PowerShell file. A WinUI-style
+dark or light surface, a warm amber accent, real numbers, and a live CPU/GPU/RAM graph in the
+header. Every Windows change is a checkbox with a consequence written next to it, and a tag when it
+can misbehave on some PCs.
 
 For a Mac, use the separate [macOS tool](#macos). The Windows app does not run on macOS.
 For Linux, use the separate [Linux tool](#linux). The Windows app does not run on Linux.
 
-## No downloads
+## Which shell
 
-The app is one PowerShell file. It downloads nothing: no updates, no cover art, no dependencies.
-Cover art comes from the Steam cache on your PC and from the game's own icon. The app uses the
-network only when you start a network action: ping, DNS query, trace route, MTU check, DNS set,
-IP renew or network reset.
+The Windows commands below run in **PowerShell**. The macOS and Linux commands run in **Terminal**
+or **bash**, not PowerShell. PowerShell's `curl` is a different command and rejects `-fsSL`.
+
+## No installer or bundled downloads
+
+The app is one PowerShell file. It downloads nothing by itself: no updates, no cover art, no
+dependencies. The WinUI-style interface uses the WPF engine that ships with Windows, so it needs no
+Windows App SDK package and no extra runtime. Cover art comes from the Steam cache on your PC and
+from the game's own icon.
+
+The app makes no network call by itself. It uses the network only when you start an action: ping,
+DNS query, trace route, MTU check, DNS set, IP renew, network reset, or **Install selected** on the
+Apps tab. The Apps tab runs `winget`, and winget downloads the apps you pick. The app itself
+downloads no installer. The Tuning tab reads the NVIDIA driver with `nvidia-smi`; it does not
+install anything.
 
 Every file in this project downloads nothing by itself. The one command below fetches the app
 text only when you type it, and runs it in memory.
@@ -36,13 +48,16 @@ the copy, run the same `install.ps1 -Uninstall` from that folder.
 ## macOS
 
 The Windows app does not run on macOS. This repository also has a separate command-line tool for
-macOS: `mac/optimize-mac.sh`. It changes 12 groups of privacy, Finder, Dock and system settings,
-keeps the old values, and can put them back. It downloads nothing and sends nothing.
+macOS: `mac/optimize-mac.sh`. It changes 12 groups (43 settings) of privacy, Finder, Dock and
+system settings, keeps the old values, and can put them back. It downloads nothing and sends
+nothing.
 
 It needs macOS 11 or later, Terminal, and an administrator account. The Safari settings also need
 Full Disk Access for your terminal, and Safari must be closed. Without both, the tool skips the
 Safari group and says why. The tool has not been run on a real Mac yet; its code and undo logic were
 checked on a simulated Mac.
+
+Use Terminal (bash) for these lines. Do not paste this into PowerShell.
 
 Download the script and run it:
 
@@ -66,14 +81,16 @@ the safety notes are in [mac/README.md](mac/README.md).
 ## Linux
 
 The Windows app does not run on Linux. This repository also has a separate command-line tool for
-Linux: `linux/optimize-linux.sh`. It changes GNOME privacy and desktop settings and turns off
-systemd reporting services, keeps the old values, and can put them back. It downloads nothing and
-sends nothing.
+Linux: `linux/optimize-linux.sh`. It changes 22 GNOME privacy and desktop settings in 14 groups and
+turns off systemd reporting services. It keeps the old values and can put them back. It downloads
+nothing and sends nothing.
 
 It uses a GNOME session for the desktop settings and systemd for the service settings. It skips a
 part that is missing. On KDE, Xfce or another desktop, the GNOME groups are skipped and the service
 groups still run. It has not been run on a real Linux desktop yet; its code and undo logic were
 checked with simulated commands.
+
+Use Terminal (bash) for these lines. Do not paste this into PowerShell.
 
 Download the script and run it:
 
@@ -99,7 +116,8 @@ The command below fetches the app text when you run it and keeps it in memory. I
 nothing and adds no command. The administrator prompt starts from one temporary copy, and the
 app deletes that copy when the window closes.
 
-In PowerShell on Windows 10 or 11:
+In PowerShell on Windows 10 or 11. Make sure the tab is PowerShell, not Command Prompt. Paste it
+as one line:
 
 ```powershell
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/iipremiumbuildii-prog/jordans-pc-optimizer/refs/heads/main/PcOptimizer.ps1)))
@@ -133,7 +151,8 @@ With the one command, the same file is in `%LOCALAPPDATA%\JordansPCOptimizer`.
 
 ### The short command
 
-This part is for a copy of the project folder. Install it once, then type one command in any terminal:
+This part is for a copy of the project folder. Install it once from PowerShell, then type one
+command in any terminal:
 
 ```
 powershell -ExecutionPolicy Bypass -File .\install.ps1
@@ -171,8 +190,12 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall
 Search filters the change lists. The Ping lab stays on its tab, and the Games tab shows the games.
 Ctrl+K opens the command palette: type a few letters, arrow to a result, Enter to run it or jump to
 it. Ctrl+Enter applies the ticked changes. F5 rescans. Esc clears the search or closes a layer.
+The header graph is read-only. The Apps and Tuning tabs have their own buttons; the Windows Apply
+bar is hidden there.
 
 ## Tabs
+
+The header shows a live CPU, GPU and RAM graph. It updates once a second while the window is open.
 
 | Tab | What is in it |
 |---|---|
@@ -180,14 +203,16 @@ it. Ctrl+Enter applies the ticked changes. F5 rescans. Esc clears the search or 
 | System | power plan, Game DVR, Game Mode, hiberfil, Fast Startup, MMCSS game task, mouse acceleration, GPU scheduling |
 | Privacy | telemetry, ad ID, Start suggestions, location, Copilot, Recall, lock screen ads, Defender samples, reporting tasks |
 | Debloat | remove installed Store apps, 62 settings from Win11Debloat and WinUtil: ads, AI, taskbar, Explorer, appearance, updates, Edge, Brave, Razer and Logitech, one-way removals |
+| Apps | 26 common apps in six groups. Tick apps, then **Install selected**; winget downloads them. |
 | Network | Cloudflare DNS and DoH, QoS reserve, TCP tuning, LLMNR, Teredo, low-latency NIC, IP renew, full reset |
 | Games | one page per installed game, with real cover art, a speed slider and 9 Windows options |
 | Ping lab | six targets, ten pings, jitter and loss, sparkline per target, DNS race, MTU find and apply, trace route |
 | Visual | instant right-click menus and previews, animations off, file lists, extensions, classic menu, key repeat |
 | Registry | shutdown wait, app timeouts, NTFS last access and 8.3 names, long paths, icon cache, MPO, timer requests |
 | Maintenance | flush DNS, temp files, recycle bin, standby purge, shader caches, dumps, SSD trim, restore point |
+| Tuning | NVIDIA clock lock, a temperature/clock curve, automatic Quiet, Balanced and Performance curves, and a power limit when the driver reports it. |
 
-163 Windows changes. With 15 games found that is 298 tick boxes. The Debloat tab also lists every installed app from the Win11Debloat and WinUtil removal lists.
+163 Windows changes. With 15 games found that is 298 tick boxes. The Debloat tab also lists every installed app from the Win11Debloat and WinUtil removal lists. The Apps tab adds 26 app choices; they are not Windows changes.
 
 ## Games
 
@@ -213,6 +238,57 @@ nine options, lightest first:
 9. Run as administrator (100)
 
 These are Windows settings. The graphics options inside a game are not touched.
+
+## Live hardware graph
+
+The top header shows CPU, GPU and RAM use as three lines, with the current percent for each. CPU and
+RAM come from Windows performance counters. GPU comes from the Windows GPU engine counters, or from
+`nvidia-smi` when the driver provides it. The graph keeps the last 40 samples and pauses when the
+window is minimized. It reads only; it changes nothing.
+
+## Apps
+
+The Apps tab has 26 common apps in six groups. Tick the apps you want and press **Install selected**.
+The app asks once, then runs `winget install` for each package. Winget downloads the app from its
+normal source. Some apps take several minutes, and a few may ask for a restart. The app does not
+bundle, mirror or download installers itself, and it does not uninstall anything.
+
+`winget` is part of App Installer on Windows 10 and 11. If it is missing, the tab says so. Install
+App Installer from Microsoft Store, then reopen the tab. The app does not install winget for you.
+The tab shows an **Installed** tag when winget already lists an app.
+
+The list:
+
+- Browsers: Chrome, Firefox, Brave.
+- Development: Visual Studio Code, Git, Python 3.12, Node.js LTS, PowerShell 7, Windows Terminal.
+- Utilities: 7-Zip, Notepad++, PowerToys, ShareX, Rufus, Bitwarden, WireGuard, qBittorrent.
+- Media: VLC, OBS Studio, GIMP, LibreOffice, Spotify.
+- Games: Steam, Epic Games Launcher.
+- Communication: Discord, Zoom.
+
+## Tuning
+
+The Tuning tab controls the GPU only when an NVIDIA card and `nvidia-smi` are present. It shows the
+card, driver, temperature, current clock, maximum clock and power limit. The controls are:
+
+- Power limit slider when the driver reports a settable limit. Some cards report `N/A`; the tab
+  then says so and disables that control. It does not fake a power control.
+- Clock lock: lock the GPU at one clock, or leave it free. Reset clears the lock.
+- Custom curve: two temperature thresholds. The bands are 65 C or less, 66 to 75 C, and over 75 C.
+  Each band sets a maximum GPU clock. Start the curve; the app reads the temperature every 5
+  seconds and applies the matching cap.
+- Automatic curves: Quiet, Balanced and Performance fill the three bands and start the curve.
+
+Every change is reversible. **Stop and reset** clears the clock lock and puts the original power
+limit back if the app changed it. Closing the app also stops the curve and resets the clock and
+power limit. If Windows force-closes the app, open Tuning on the next run and press **Stop and
+reset**. The app has no service and does nothing after the window closes. While the window is
+open, the curve keeps running if the window is minimized.
+
+It does not change voltage, fan speed or CPU clocks. Those need the GPU vendor's app or the BIOS.
+CPU overclocking is firmware-only; the tab shows the CPU name and speed and says so. AMD and Intel
+GPUs are not controlled by this tab; use their vendor software. Overclocking can crash the PC or
+damage hardware. Use small steps and watch the temperature. The app asks before the first change.
 
 ## Debloat
 
@@ -278,7 +354,7 @@ source item that is not a Debloat card.
 | Clear Start, Clear Start for all users | Deletes your pinned Start layout. That is personal data loss, not a debloat. |
 | Replace Start, Replace Start for all users | Needs a Start layout XML file that you choose. The app has no file picker. |
 | Store search suggestions (both tools) | Both tools edit the Store database or lock its files with ACLs. A Store update can break it, and it is app data, not a Windows setting. |
-| Sandbox, WSL, .NET, Hyper-V, NFS, legacy media, legacy recovery, winget install, SSH server, PowerShell profile, autologin | Installs an optional Windows feature or tool. These need Windows Update or a download, and a restart. |
+| Sandbox, WSL, .NET, Hyper-V, NFS, legacy media, legacy recovery, SSH server, PowerShell profile, autologin | Installs an optional Windows feature or tool. These need Windows Update or a download, and a restart. |
 | Windows Update fix, network reset, DISM repair, winget fix, NTP pool, registry backup | Repairs or scheduled maintenance, not debloat settings. Network reset and DISM cleanup are on other tabs. |
 | BitLocker off | Decrypts the whole drive and can take hours. The tab keeps the safe part: stop automatic encryption. |
 | S3 sleep | Needs bcdedit and a reboot, and can stop sleep from working on some laptops. |
@@ -286,7 +362,7 @@ source item that is not a Debloat card.
 | New Outlook on, login blur on | Turns a feature on. The Debloat tab only turns things off. |
 | OOSU10 button, Adobe hosts block | Downloads a file. The app downloads nothing. |
 | Legacy control panels, install feature button | Shortcuts to Windows tools, not settings. |
-| WinUtil install list, winget and Chocolatey entries | Installs software. The app installs nothing. |
+| WinUtil install list, winget and Chocolatey entries | The Apps tab has 26 curated winget choices, not WinUtil's full list, and uses no Chocolatey. It is not a Debloat card. |
 
 These tables name every source item that is not a Debloat card. No source feature is missing
 without a reason above.
@@ -305,21 +381,22 @@ without a reason above.
 
 ## Two themes
 
-**Panel** is the default: warm graphite, amber accent. **Paper** is a light theme designed for the
-same palette, not an inversion. Use the switch at the bottom of the sidebar. The app reopens to
-redraw every colour; your ticks and window position stay.
+**Dark** (the saved name is Panel) is the default: WinUI-style surfaces and an amber accent.
+**Light** (the saved name is Paper) uses the same Fluent shapes on a light surface. Use the
+Dark/Light switch at the bottom of the sidebar. The app reopens to redraw every colour; your ticks
+and window position stay.
 
 ## Design notes
 
-- Type: Bahnschrift for headings, Corbel for text, Cascadia Mono or Consolas for numbers, paths and
-  the log. Body text is 13px. Numbers in the ping table and counters are monospaced.
-- Palette: warm neutrals, one amber accent used only for the primary action, the active tab mark and
-  the Active tag. Risk tags use amber for medium and clay for high. Nothing is encoded by colour
-  alone; each tag has a word.
-- Depth: 1px hairlines and surface steps. Shadows only on the palette and dialog layers.
-- Shape: 4px corners on panels and buttons, 2px on checkboxes and tags. 4/8 spacing.
-- Signature element: a three-tick calibration mark beside each section heading, reused in the
-  header mark.
+- Type: Segoe UI Variable for headings and text, with Segoe UI as the fallback on Windows 10.
+  Cascadia Mono or Consolas for numbers, paths and the log.
+- Palette: Fluent surface steps, one amber accent used for the primary action, the selected
+  navigation item and the Active tag. Risk tags use amber for medium and red for high. Nothing is
+  encoded by colour alone; each tag has a word.
+- Depth: 1px borders, rounded cards and a soft shadow on the dialog, command palette and toast.
+- Shape: 8px corners on cards, 4px on buttons, inputs, checkboxes and tags, 10-12px on larger pills.
+- Signature: a NavigationView-style sidebar with icons and counts, an amber "J" tile, and section
+  headers with a count pill.
 - Motion: only state changes. The app respects the **Reduce motion** setting and skips the toast
   delay when it is on.
 
@@ -333,18 +410,25 @@ redraw every colour; your ticks and window position stay.
 - Clear ticks only clears ticks. Applied changes stay on until Undo.
 - Only named, harmless services are touched. Defender, audio, network and Xbox sign-in are not
   changed by any bulk button.
+- GPU tuning is NVIDIA-only, asks first, and resets on Stop or when the app closes. It does not
+  change voltage or fans. Overclocking is at your own risk.
+- The Apps tab downloads only the apps you tick, through winget. The app itself downloads nothing.
 - No telemetry. The log is a plain text file in `logs`.
 
 ## What it does not do
 
-No process killer, driver updater, software updater, disk treemap, bcdedit timer edits, MSI-mode
-edits or interrupt-affinity edits. Those need a benchmark per PC and a recovery plan.
+No process killer, driver updater, general software updater, disk treemap, bcdedit timer edits,
+MSI-mode edits or interrupt-affinity edits. Those need a benchmark per PC and a recovery plan.
 
-The Debloat tab does not install apps or run WinUtil's install list, its winget or Chocolatey
-entries, or anything that downloads a file. It covers the removal lists and the debloat settings
-from both tools. WinUtil's Adobe hosts-file block is left out because it downloads a hosts file.
-It also does not edit the Store database, decrypt BitLocker, reset your Start layout or install an
-optional Windows feature; the coverage audit gives the reason for each.
+No CPU overclock, voltage, fan curve or AMD/Intel GPU control. Those need the BIOS or the vendor
+app. The Tuning tab is NVIDIA-only through `nvidia-smi`, and it resets when the app closes.
+
+The Debloat tab does not install apps. The Apps tab has a small curated winget list; it is not
+WinUtil's full list and does not use Chocolatey. It does not bundle or download installers itself.
+The Debloat tab covers the removal lists and the debloat settings from both tools. WinUtil's Adobe
+hosts-file block is left out because it downloads a hosts file. The app also does not edit the Store
+database, decrypt BitLocker, reset your Start layout or install an optional Windows feature; the
+coverage audit gives the reason for each.
 
 ## Developer checks
 
@@ -353,6 +437,9 @@ powershell -ExecutionPolicy Bypass -File PcOptimizer.ps1 -SelfTest              
 powershell -ExecutionPolicy Bypass -File PcOptimizer.ps1 -SmokeTest               # builds every tab plus the palette
 powershell -ExecutionPolicy Bypass -File PcOptimizer.ps1 -NoElevate -SliderTest   # moves a game slider and checks the boxes
 powershell -ExecutionPolicy Bypass -File PcOptimizer.ps1 -NoElevate -SearchTest   # search narrows and empties correctly
+powershell -ExecutionPolicy Bypass -File PcOptimizer.ps1 -FeatureTest             # app catalog and NVIDIA read
 powershell -ExecutionPolicy Bypass -File PcOptimizer.ps1 -NoElevate -StartTab Games
+powershell -ExecutionPolicy Bypass -File PcOptimizer.ps1 -NoElevate -StartTab Apps
+powershell -ExecutionPolicy Bypass -File PcOptimizer.ps1 -NoElevate -StartTab Tuning
 powershell -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((Get-Content -Raw .\PcOptimizer.ps1))) -NoElevate -SmokeTest"
 ```
