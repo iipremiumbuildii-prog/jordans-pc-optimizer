@@ -5,6 +5,7 @@ numbers. Every change is a checkbox with a consequence written next to it, and a
 misbehave on some PCs.
 
 For a Mac, use the separate [macOS tool](#macos). The Windows app does not run on macOS.
+For Linux, use the separate [Linux tool](#linux). The Windows app does not run on Linux.
 
 ## No downloads
 
@@ -61,6 +62,35 @@ bash optimize-mac.sh --undo --yes
 The script asks for your password once for the two system analytics settings. It stores the old
 values in `~/.jordans-mac-optimizer/backup.tsv`. The full list, the undo rules and the safety notes
 are in [mac/README.md](mac/README.md).
+
+## Linux
+
+The Windows app does not run on Linux. This repository also has a separate command-line tool for
+Linux: `linux/optimize-linux.sh`. It turns off GNOME privacy settings and systemd reporting
+services, keeps the old values, and can put them back. It downloads nothing and sends nothing.
+
+It uses a GNOME session for the desktop settings and systemd for the service settings. It skips a
+part that is missing. On KDE, Xfce or another desktop, the GNOME groups are skipped and the service
+groups still run. It has not been run on a real Linux desktop yet; its code and undo logic were
+checked with simulated commands.
+
+Download the script and run it:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/iipremiumbuildii-prog/jordans-pc-optimizer/refs/heads/main/linux/optimize-linux.sh -o optimize-linux.sh
+bash optimize-linux.sh
+```
+
+The menu applies all tweaks, undoes all tweaks, or shows the status. For a script:
+
+```sh
+bash optimize-linux.sh --status
+bash optimize-linux.sh --apply --yes
+bash optimize-linux.sh --undo --yes
+```
+
+It stores the old values in `~/.jordans-linux-optimizer/backup.tsv`. The full list, the supported
+desktops and the safety notes are in [linux/README.md](linux/README.md).
 
 ## One command
 
