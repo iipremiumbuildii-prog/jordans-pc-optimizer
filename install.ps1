@@ -73,9 +73,15 @@ param([switch]$Uninstall)
             $readme = Join-Path $PSScriptRoot 'README.md'
         }
 
+        $installedApp = Join-Path $installDir 'PcOptimizer.ps1'
+        $newHash = (Get-FileHash -LiteralPath $app).Hash
+        $changed = $true
+        if (Test-Path -LiteralPath $installedApp) {
+            $changed = ((Get-FileHash -LiteralPath $installedApp).Hash -ne $newHash)
+        }
         $newInstall = -not (Test-Path -LiteralPath $installDir)
         New-Item -ItemType Directory -Path $installDir -Force | Out-Null
-        Copy-Item -LiteralPath $app -Destination (Join-Path $installDir 'PcOptimizer.ps1') -Force
+        if ($changed) { Copy-Item -LiteralPath $app -Destination $installedApp -Force }
         if ($readme) { Copy-Item -LiteralPath $readme -Destination (Join-Path $installDir 'README.md') -Force }
 
         $launcher = @'
@@ -139,24 +145,26 @@ shell.Run cmd, 0, False
                 if ([Jpo.Focus]::GetForegroundWindow() -eq $h) { $front = $true; break }
             }
         } catch { }
-        if ($front) {
-            Write-Host 'The app was already open, so it is in front now.'
-        } else {
+        if ($front) { Write-Host 'The app was already open, so it is in front now.' }
+        else { Write-Host 'The app is already open.' }
+        if ($changed) {
+            $launch = $false
+            Write-Host 'A new version is on disk. Close the app window, then type jpo to use it.'
+        } elseif (-not $front) {
             $launch = $true
-            Write-Host 'The app was already open. A second window is opening so you can see it.'
         }
-    } else {
-        Write-Host 'The app is opening now.'
     }
     if ($launch) {
         try {
             Start-Process -FilePath (Join-Path $env:WINDIR 'System32\wscript.exe') -ArgumentList ('"{0}"' -f $shim) | Out-Null
+            if ($openWindow) { Write-Host 'Starting a second window. Approve the Windows prompt if it appears.' }
+            else { Write-Host 'The app is opening now.' }
+            Write-Host 'It opens after the administrator prompt. jpo -NoElevate skips that prompt.'
         } catch {
             Write-Host 'Could not start it. Type jpo in a new terminal.'
         }
     }
-    Write-Host 'Next time, jpo opens it again from any terminal.'
-    Write-Host 'The window opens after the administrator prompt. jpo -NoElevate skips that prompt.'
+    Write-Host 'Type jpo in any terminal to open it again.'
     Write-Host "If Windows Script Host is turned off on this PC, use $installDir\Start Jordans PC Optimizer.cmd instead."
     if (-not $onPath) {
         Write-Host ''

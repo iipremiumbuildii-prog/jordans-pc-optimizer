@@ -19,7 +19,9 @@ plain text; read either one in the repository before you run it.
 
 The app changes Windows settings. It comes with no warranty. Use it at your own risk.
 
-Run the same line again to update. Remove the command and the installed copy with:
+Run the same line again to update. If the app is open, the command brings it to the front and tells
+you when a new version is on disk; close it, then type `jpo`. Remove the command and the installed
+copy with:
 
 ```
 iex "& { $(irm https://raw.githubusercontent.com/iipremiumbuildii-prog/jordans-pc-optimizer/refs/heads/main/install.ps1) } -Uninstall"
@@ -57,8 +59,9 @@ installed folder instead.
 The installer copies the app to `%LOCALAPPDATA%\Programs\JordansPCOptimizer` and puts a small
 `jpo.vbs` in `%LOCALAPPDATA%\Microsoft\WindowsApps`, a per-user folder that is already on PATH. The
 script starts the app with no console window and releases the terminal at once. Your saved settings
-are copied on the first install. Run the installer again to update the installed copy. It skips the
-launch when a window is already open. Close the app window, then remove the command and the copy with:
+are copied on the first install. Run the installer again to update. If the app is already open, it
+comes to the front; a new version waits until you close the window and type `jpo`. Close the app
+window, then remove the command and the copy with:
 
 ```
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall
