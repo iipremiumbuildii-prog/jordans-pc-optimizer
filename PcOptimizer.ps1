@@ -11,7 +11,7 @@
     Test: powershell -File PcOptimizer.ps1 -SelfTest
 #>
 [CmdletBinding()]
-param([switch]$SelfTest, [switch]$SmokeTest, [switch]$NoElevate, [switch]$SliderTest, [switch]$SearchTest, [switch]$FeatureTest, [switch]$TakeOver, [string]$StartTab = 'All')
+param([switch]$SelfTest, [switch]$SmokeTest, [switch]$NoElevate, [switch]$SliderTest, [switch]$SearchTest, [switch]$FeatureTest, [switch]$BackupTest, [switch]$RestoreTest, [switch]$ApplyTest, [switch]$TakeOver, [string]$StartTab = 'All')
 
 $ErrorActionPreference = 'Stop'
 
@@ -99,6 +99,7 @@ $script:PrefetchServices = @('SysMain', 'WSearch', 'WerSvc', 'XblAuthManager', '
 $script:Applied = @{}    # detected state, id -> bool
 $script:Filter = 'All'
 $script:StateFilter = 'All'
+$script:TestAutoOk = $false
 $script:Busy = $false
 $script:LogBox = $null
 $script:Status = $null
@@ -128,6 +129,7 @@ function Set-RegValue {
         $Value,
         [string]$Kind = 'DWord'
     )
+    if ($script:Recording) { Add-BackupReg -Path $Path -Name $Name }
     if (-not (Test-Path -LiteralPath $Path)) { New-Item -Path $Path -Force | Out-Null }
     New-ItemProperty -LiteralPath $Path -Name $Name -Value $Value -PropertyType $Kind -Force | Out-Null
 }
@@ -182,6 +184,7 @@ function Set-SampleConsent {
 
 function Set-Svc {
     param([string]$Name, [string]$StartupType, [switch]$Stop)
+    if ($script:Recording) { Add-BackupService -Name $Name }
     $svc = Get-Service -Name $Name -ErrorAction SilentlyContinue
     if (-not $svc) { return }
     Set-Service -Name $Name -StartupType $StartupType -ErrorAction SilentlyContinue | Out-Null
@@ -906,7 +909,7 @@ $script:Tweaks = @(
     }
 
     # ---------------- Network ----------------
-    New-Tweak -Id 'dns-cloudflare' -Name 'Use Cloudflare DNS (1.1.1.1)' -Cat 'Network' -Risk 'Medium' -Desc 'Sets every connected adapter to Cloudflare DNS. Often faster resolution than the router default.' -Note 'Undo puts the adapters back to automatic (DHCP) DNS.' -Detect {
+    New-Tweak -Id 'dns-cloudflare' -Name 'Use Cloudflare DNS (1.1.1.1)' -Cat 'Network' -Risk 'Medium' -Desc 'Sets every connected adapter to Cloudflare DNS. Often faster resolution than the router default.' -Note 'Undo puts the adapters back to automatic (DHCP) DNS. Use one DNS choice at a time.' -Detect {
         if ($script:DnsClientAddresses) {
             @($script:DnsClientAddresses | Where-Object { @($_) -contains '1.1.1.1' }).Count -gt 0
         } else {
@@ -2279,6 +2282,122 @@ public class MemUtil {
         Set-FolderDeny (Join-Path $base 'LogiDownloadAssistant') -Remove
     }
 
+    # ---------------- extra System options ----------------
+    New-Tweak -Id 'autoplay-off' -Name 'Turn off AutoPlay' -Cat 'System' -Risk 'Low' -Desc 'Stops Windows from asking what to do when you plug in a drive, a phone or a disc.' -Reg @(@{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\AutoplayHandlers'; Name = 'DisableAutoplay'; Value = 1 })
+
+    New-Tweak -Id 'autorun-drives-off' -Name 'Turn off AutoRun on every drive' -Cat 'System' -Risk 'Low' -Desc 'Stops programs on a USB drive or a disc from starting by themselves. A common way for malware to spread.' -Reg @(@{ Path = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer'; Name = 'NoDriveTypeAutoRun'; Value = 255 })
+
+    New-Tweak -Id 'remote-assistance-off' -Name 'Turn off Remote Assistance' -Cat 'System' -Risk 'Low' -Desc 'Stops another person from taking control of this PC through the old Remote Assistance invite or an unsolicited offer.' -Note 'Remote Desktop is a different feature and is not changed.' -Reg @(@{ Path = 'HKLM:\SYSTEM\CurrentControlSet\Control\Remote Assistance'; Name = 'fAllowToGetHelp'; Value = 0 }, @{ Path = 'HKLM:\SYSTEM\CurrentControlSet\Control\Remote Assistance'; Name = 'fAllowUnsolicited'; Value = 0 })
+
+    New-Tweak -Id 'store-auto-updates-off' -Name 'Stop the Store from updating apps by itself' -Cat 'System' -Risk 'Low' -Desc 'Apps update only when you open the Store and press Update. Good on a metered link or a small drive.' -Note 'An old app can miss security fixes. Update now and then.' -Reg @(@{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\WindowsStore'; Name = 'AutoDownload'; Value = 2 })
+
+    New-Tweak -Id 'gamebar-tips-off' -Name 'Stop the Game Bar start-up tips' -Cat 'System' -Risk 'Low' -Desc 'The Game Bar no longer opens a tips panel the first time you start a game.' -Reg @(@{ Path = 'HKCU:\Software\Microsoft\GameBar'; Name = 'ShowStartupPanel'; Value = 0 })
+
+    New-Tweak -Id 'restart-apps-off' -Name 'Do not reopen apps after sign-in' -Cat 'System' -Risk 'Low' -Desc 'Windows stops reopening the apps you had open before a restart. A sign-in is quieter and faster.' -Reg @(@{ Path = 'HKCU:\Software\Microsoft\Windows NT\CurrentVersion\Winlogon'; Name = 'RestartApps'; Value = 0 })
+
+    New-Tweak -Id 'signin-auto-restart-off' -Name 'Do not finish updates after sign-in' -Cat 'System' -Risk 'Low' -Desc 'Stops Windows from using your sign-in details to finish setting up a device after an update.' -Reg @(@{ Path = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'; Name = 'DisableAutomaticRestartSignOn'; Value = 1 })
+
+    New-Tweak -Id 'insider-service-off' -Name 'Disable the Windows Insider service' -Cat 'System' -Risk 'Low' -Desc 'Stops the service that checks for Windows Insider builds. A release build does not need it.' -Detect { (Get-SvcStart 'wisvc') -eq 'Disabled' } -Apply { Set-Svc -Name 'wisvc' -StartupType Disabled -Stop } -Undo { Set-Svc -Name 'wisvc' -StartupType Manual }
+
+    New-Tweak -Id 'pca-service-off' -Name 'Disable the Program Compatibility Assistant' -Cat 'System' -Risk 'Low' -Desc 'Stops the helper that watches for old programs and offers a compatibility fix. It saves a little RAM.' -Note 'A very old program may need Compatibility mode set by hand.' -Detect { (Get-SvcStart 'PcaSvc') -eq 'Disabled' } -Apply { Set-Svc -Name 'PcaSvc' -StartupType Disabled -Stop } -Undo { Set-Svc -Name 'PcaSvc' -StartupType Manual }
+
+    # ---------------- extra Privacy options ----------------
+    New-Tweak -Id 'clipboard-sync-off' -Name 'Stop clipboard sync between devices' -Cat 'Privacy' -Risk 'Low' -Desc 'Text you copy stays on this PC and is not sent to other devices signed in to the same account.' -Reg @(@{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\System'; Name = 'AllowCrossDeviceClipboard'; Value = 0 })
+
+    New-Tweak -Id 'clipboard-history-off' -Name 'Turn off clipboard history' -Cat 'Privacy' -Risk 'Low' -Desc 'Windows stops keeping a list of the last items you copied. Fewer copies stay in memory and on disk.' -Reg @(@{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\System'; Name = 'AllowClipboardHistory'; Value = 0 })
+
+    New-Tweak -Id 'app-diagnostics-off' -Name 'Stop apps from reading diagnostics' -Cat 'Privacy' -Risk 'Low' -Desc 'Apps can no longer read this PC diagnostic data through the Windows privacy switch.' -Note 'Some support tools lose a data source. Windows Update and Defender still work.' -Reg @(@{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\appDiagnostics'; Name = 'Value'; Value = 'Deny'; Kind = 'String' })
+
+    # ---------------- extra Visual options ----------------
+    New-Tweak -Id 'clock-seconds-on' -Name 'Show seconds in the clock' -Cat 'Visual' -Risk 'Low' -Desc 'The taskbar clock shows hours, minutes and seconds.' -Reg @(@{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'; Name = 'ShowSecondsInSystemClock'; Value = 1 })
+
+    New-Tweak -Id 'meet-now-off' -Name 'Hide the Meet Now icon' -Cat 'Visual' -Risk 'Low' -Desc 'Removes the Meet Now camera icon from the taskbar notification area.' -Reg @(@{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'; Name = 'HideSCAMeetNow'; Value = 1 })
+
+    New-Tweak -Id 'ink-workspace-off' -Name 'Turn off the Windows Ink Workspace' -Cat 'Visual' -Risk 'Low' -Desc 'The pen menu no longer opens from the taskbar. Pen input still works in apps.' -Reg @(@{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\WindowsInkWorkspace'; Name = 'AllowWindowsInkWorkspace'; Value = 0 })
+
+    New-Tweak -Id 'touch-keyboard-off' -Name 'Stop the touch keyboard from opening by itself' -Cat 'Visual' -Risk 'Low' -Desc 'The touch keyboard no longer appears when Windows thinks you need it. Open it from the taskbar when you do.' -Reg @(@{ Path = 'HKCU:\Software\Microsoft\TabletTip\1.7'; Name = 'EnableDesktopModeAutoInvoke'; Value = 0 })
+
+    New-Tweak -Id 'lock-camera-off' -Name 'Turn off the lock screen camera' -Cat 'Visual' -Risk 'Low' -Desc 'Removes the camera button from the lock screen, so a passer-by cannot take a photo from there.' -Reg @(@{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Personalization'; Name = 'NoLockScreenCamera'; Value = 1 })
+
+    New-Tweak -Id 'lock-slideshow-off' -Name 'Turn off the lock screen slide show' -Cat 'Visual' -Risk 'Low' -Desc 'The lock screen shows one picture instead of a slide show.' -Reg @(@{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Personalization'; Name = 'NoLockScreenSlideshow'; Value = 1 })
+
+    New-Tweak -Id 'lock-spotlight-off' -Name 'Use a picture instead of Spotlight on the lock screen' -Cat 'Visual' -Risk 'Low' -Desc 'Windows stops downloading new lock screen pictures from Microsoft.' -Reg @(@{ Path = 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\ContentDeliveryManager'; Name = 'RotatingLockScreenEnabled'; Value = 0 })
+
+    New-Tweak -Id 'startup-sound-off' -Name 'Turn off the Windows start-up sound' -Cat 'Visual' -Risk 'Low' -Desc 'Windows starts without the short chime.' -Reg @(@{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Authentication\LogonUI\BootAnimation'; Name = 'DisableStartupSound'; Value = 1 })
+
+    # ---------------- extra Registry options ----------------
+    New-Tweak -Id 'balloon-tips-off' -Name 'Turn off balloon tips' -Cat 'Registry' -Risk 'Low' -Desc 'Stops the small pop-up tips that appear above the notification area.' -Reg @(@{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'; Name = 'EnableBalloonTips'; Value = 0 })
+
+    New-Tweak -Id 'cd-burning-off' -Name 'Turn off built-in CD burning' -Cat 'Registry' -Risk 'Low' -Desc 'Windows stops offering to write files to a blank disc. Use another burning app if you need one.' -Reg @(@{ Path = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer'; Name = 'NoCDBurning'; Value = 1 })
+
+    New-Tweak -Id 'thumbnail-cache-off' -Name 'Stop Windows from caching thumbnails' -Cat 'Registry' -Risk 'Low' -Desc 'Explorer builds each picture preview again instead of keeping a cache. Saves disk writes on a small SSD.' -Note 'Big photo folders scroll slower.' -Reg @(@{ Path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'; Name = 'DisableThumbnailCache'; Value = 1 })
+
+    New-Tweak -Id 'clear-pagefile-shutdown' -Name 'Clear the page file at shutdown' -Cat 'Registry' -Risk 'Medium' -Desc 'Windows overwrites the page file when it shuts down, so old memory content is not left on disk.' -Note 'Shutdown can take longer on a slow drive.' -Reg @(@{ Path = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management'; Name = 'ClearPageFileAtShutdown'; Value = 1 })
+
+    # ---------------- extra Network options ----------------
+    New-Tweak -Id 'dns-google' -Name 'Use Google DNS (8.8.8.8)' -Cat 'Network' -Risk 'Medium' -Desc 'Sets every connected adapter to Google DNS. A fallback when Cloudflare is slow on your link.' -Note 'Undo puts the adapters back to automatic (DHCP) DNS. Use one DNS choice at a time.' -Detect {
+        if ($script:DnsClientAddresses) {
+            @($script:DnsClientAddresses | Where-Object { @($_) -contains '8.8.8.8' }).Count -gt 0
+        } else {
+            @(Get-DnsClientServerAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.ServerAddresses -contains '8.8.8.8' }).Count -gt 0
+        }
+    } -Apply {
+        Set-DnsPreset '8.8.8.8' '8.8.4.4'
+    } -Undo {
+        foreach ($a in @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' })) {
+            Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ResetServerAddresses -ErrorAction SilentlyContinue
+        }
+        Clear-DnsClientCache
+    }
+
+    New-Tweak -Id 'dns-quad9' -Name 'Use Quad9 DNS (9.9.9.9)' -Cat 'Network' -Risk 'Medium' -Desc 'Sets every connected adapter to Quad9 DNS. Quad9 blocks known malicious domains.' -Note 'Undo puts the adapters back to automatic (DHCP) DNS. Use one DNS choice at a time.' -Detect {
+        if ($script:DnsClientAddresses) {
+            @($script:DnsClientAddresses | Where-Object { @($_) -contains '9.9.9.9' }).Count -gt 0
+        } else {
+            @(Get-DnsClientServerAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.ServerAddresses -contains '9.9.9.9' }).Count -gt 0
+        }
+    } -Apply {
+        Set-DnsPreset '9.9.9.9' '149.112.112.112'
+    } -Undo {
+        foreach ($a in @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' })) {
+            Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ResetServerAddresses -ErrorAction SilentlyContinue
+        }
+        Clear-DnsClientCache
+    }
+
+    # ---------------- extra Maintenance actions ----------------
+    New-Tweak -Id 'sfc-scan' -Name 'Check and repair Windows system files' -Cat 'Maintenance' -OneShot -Risk 'Medium' -Exp -Desc 'Runs sfc /scannow. It reads every protected system file and repairs a damaged one.' -Note 'This can take 5 to 15 minutes. Keep the window open until it finishes.' -Apply {
+        $out = @(& sfc.exe /scannow 2>&1)
+        foreach ($line in $out) { if ("$line".Trim()) { Write-Log "  $line" } }
+        if ($LASTEXITCODE -ne 0) { throw "sfc finished with code $LASTEXITCODE. See the Activity log." }
+        Write-Log 'System file check finished.'
+    }
+
+    New-Tweak -Id 'chkdsk-scan' -Name 'Scan the system drive for errors' -Cat 'Maintenance' -OneShot -Risk 'Medium' -Exp -Desc 'Runs chkdsk /scan in read-only mode. It finds file system errors and does not change the drive.' -Note 'This can take several minutes on a full drive. A repair needs a restart and is not done here.' -Apply {
+        if (-not $env:SystemDrive) { throw 'The system drive was not found.' }
+        $out = @(& chkdsk.exe $env:SystemDrive /scan 2>&1)
+        foreach ($line in $out) { if ("$line".Trim()) { Write-Log "  $line" } }
+        if ($out.Count -eq 0) { throw 'chkdsk returned no result.' }
+        Write-Log 'Drive scan finished.'
+    }
+
+    New-Tweak -Id 'do-cache-clear' -Name 'Clear the Delivery Optimization cache' -Cat 'Maintenance' -OneShot -Risk 'Low' -Desc 'Deletes update files that Windows keeps to share with other PCs. Frees space when updates are done.' -Apply {
+        Delete-DeliveryOptimizationCache -Force -ErrorAction Stop
+        Write-Log 'The Delivery Optimization cache was cleared.'
+    }
+
+    New-Tweak -Id 'wer-queue-clear' -Name 'Clear queued error reports' -Cat 'Maintenance' -OneShot -Risk 'Low' -Desc 'Deletes error reports that wait to be sent or read. Frees some space and clears old crash data.' -Note 'This covers the report queue and temp folders, not the Windows event log.' -Apply {
+        $dirs = @((Join-Path $env:ProgramData 'Microsoft\Windows\WER\ReportQueue'), (Join-Path $env:ProgramData 'Microsoft\Windows\WER\Temp'))
+        $n = 0
+        foreach ($d in $dirs) {
+            if (-not (Test-Path -LiteralPath $d)) { continue }
+            foreach ($f in @(Get-ChildItem -LiteralPath $d -Force -ErrorAction SilentlyContinue)) {
+                try { Remove-Item -LiteralPath $f.FullName -Recurse -Force -ErrorAction Stop; $n++ } catch { }
+            }
+        }
+        Write-Log "Cleared $n items from the error report queue."
+    }
+
 )
 
 $script:Active = @($script:Tweaks)
@@ -2426,7 +2545,115 @@ function Get-Setting {
 # before the game scan has rebuilt the per-game rows.
 $script:SavedTickIds = @(Get-Setting 'Checked' @())
 
+# Values saved before the app changes them, so they can be put back.
+# A registry key or a service is stored once: the oldest value wins, the way
+# the macOS and Linux tools keep their first backup.
+$script:BackupPath = Join-Path $script:Root 'backup.json'
+$script:Backup = [ordered]@{}
+$script:Recording = $false
+
+function Get-BackupKey {
+    param([string]$Kind, [string]$Path, [string]$Name)
+    return ($Kind + '|' + $Path + '|' + $Name).ToLowerInvariant()
+}
+
+function Add-BackupReg {
+    param([string]$Path, [string]$Name)
+    if (-not $script:Recording) { return }
+    $key = Get-BackupKey 'reg' $Path $Name
+    if ($script:Backup.Contains($key)) { return }
+    $existed = $false
+    $value = $null
+    $kind = 'DWord'
+    try {
+        $k = Get-Item -LiteralPath $Path -ErrorAction Stop
+        if (@($k.GetValueNames()) -contains $Name) {
+            $existed = $true
+            $kind = "$($k.GetValueKind($Name))"
+            $value = $k.GetValue($Name, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        }
+    } catch { }
+    $script:Backup[$key] = [pscustomobject]@{ Type = 'reg'; Path = $Path; Name = $Name; Existed = $existed; Kind = $kind; Value = $value }
+}
+
+function Add-BackupService {
+    param([string]$Name)
+    if (-not $script:Recording) { return }
+    $key = Get-BackupKey 'svc' '' $Name
+    if ($script:Backup.Contains($key)) { return }
+    try {
+        $s = Get-Service -Name $Name -ErrorAction Stop
+        $delayed = 0
+        try { $delayed = [int](Get-RegValue "HKLM:\SYSTEM\CurrentControlSet\Services\$Name" 'DelayedAutostart') } catch { }
+        $script:Backup[$key] = [pscustomobject]@{ Type = 'svc'; Name = $Name; StartType = "$($s.StartType)"; Status = "$($s.Status)"; Delayed = $delayed }
+    } catch { }
+}
+
+function Restore-BackupEntry {
+    param($e)
+    if ($e.Type -eq 'reg') {
+        if ($e.Existed) {
+            $kind = if ($e.Kind) { "$($e.Kind)" } else { 'DWord' }
+            $val = $e.Value
+            switch ($kind) {
+                'Binary' { $val = [byte[]]@($val) }
+                'MultiString' { $val = [string[]]@($val) }
+                'DWord' { $val = [int]$val }
+                'QWord' { $val = [long]$val }
+            }
+            Set-RegValue -Path $e.Path -Name $e.Name -Value $val -Kind $kind
+        } else {
+            Remove-RegValue -Path $e.Path -Name $e.Name
+        }
+        Write-Log "PUTBACK  $($e.Path) | $($e.Name)"
+    } elseif ($e.Type -eq 'svc') {
+        if ($e.StartType -and $e.StartType -ne 'Unknown') {
+            Set-Service -Name $e.Name -StartupType $e.StartType -ErrorAction Stop | Out-Null
+        }
+        if ($e.Status -eq 'Running') { Start-Service -Name $e.Name -ErrorAction SilentlyContinue }
+        if ($null -ne $e.Delayed) {
+            $svcKey = "HKLM:\SYSTEM\CurrentControlSet\Services\$($e.Name)"
+            if ([int]$e.Delayed -eq 1) { Set-RegValue -Path $svcKey -Name 'DelayedAutostart' -Value 1 }
+            else { Remove-RegValue -Path $svcKey -Name 'DelayedAutostart' }
+        }
+        Write-Log "PUTBACK  service $($e.Name) -> $($e.StartType), $($e.Status)"
+    }
+    return $true
+}
+
+function Save-Backup {
+    try {
+        $items = @($script:Backup.Values)
+        if ($items.Count -eq 0) {
+            if (Test-Path -LiteralPath $script:BackupPath) { Remove-Item -LiteralPath $script:BackupPath -Force -ErrorAction SilentlyContinue }
+            return
+        }
+        ([pscustomobject]@{ Items = $items } | ConvertTo-Json -Depth 5 -Compress) | Set-Content -LiteralPath $script:BackupPath -Encoding UTF8 -ErrorAction Stop
+    } catch { Write-Log ('Could not save the value backup: ' + $_.Exception.Message) 'warn' }
+}
+
+function Import-Backup {
+    $script:Backup = [ordered]@{}
+    try {
+        if (-not (Test-Path -LiteralPath $script:BackupPath)) { return }
+        $raw = Get-Content -LiteralPath $script:BackupPath -Raw -ErrorAction Stop
+        if (-not $raw) { return }
+        $data = $raw | ConvertFrom-Json
+        $list = if ($data -and $data.PSObject.Properties.Name -contains 'Items') { @($data.Items) } else { @($data) }
+        foreach ($e in $list) {
+            if (-not $e -or -not $e.Type) { continue }
+            if ($e.Type -eq 'reg') { $key = Get-BackupKey 'reg' $e.Path $e.Name }
+            elseif ($e.Type -eq 'svc') { $key = Get-BackupKey 'svc' '' $e.Name }
+            else { continue }
+            $script:Backup[$key] = $e
+        }
+    } catch { $script:Backup = [ordered]@{} }
+}
+
+Import-Backup
+
 function Save-Settings {
+    if ($ApplyTest) { return }
     try {
         $tickedIds = @($script:Active | Where-Object { -not $_.OneShot -and $script:State[$_.Id] -and -not $script:Applied[$_.Id] } | ForEach-Object { $_.Id })
         foreach ($savedId in @($script:SavedTickIds)) {
@@ -3096,6 +3323,7 @@ $script:Xaml = @'
       </Border.Effect>
       <StackPanel>
         <Button x:Name="BtnScan" Content="Rescan this PC (F5)" Style="{StaticResource MenuButton}"/>
+        <Button x:Name="BtnPutBack" Content="Put back my values" Style="{StaticResource MenuButton}" ToolTip="Returns the values saved before this app changed them"/>
         <Button x:Name="BtnUndo" Content="Restore Windows defaults" Style="{StaticResource MenuButton}" ToolTip="Puts the Windows defaults back for the changes marked Active"/>
         <Button x:Name="BtnThemeToggle" Content="Switch to light theme" Style="{StaticResource MenuButton}"/>
         <Border Height="1" Background="{DynamicResource line}" Margin="6,5,6,5"/>
@@ -3233,12 +3461,89 @@ if ($SelfTest) {
     exit $n
 }
 
+if ($BackupTest) {
+    $fail = 0
+    $temp = Join-Path ([IO.Path]::GetTempPath()) ('jpo-backup-' + [guid]::NewGuid().ToString('N') + '.json')
+    $oldPath = $script:BackupPath
+    try {
+        $script:BackupPath = $temp
+        $script:Backup = [ordered]@{}
+        $script:Recording = $true
+        Add-BackupReg -Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -Name 'ProductName'
+        Add-BackupService -Name 'Audiosrv'
+        $script:Recording = $false
+        if (@($script:Backup.Keys).Count -ne 2) { Write-Host 'FAIL: backup did not capture a registry value and a service'; $fail++ }
+        $reg = @($script:Backup.Values | Where-Object { $_.Type -eq 'reg' })[0]
+        if (-not $reg -or -not $reg.Existed -or -not $reg.Value) { Write-Host 'FAIL: registry value was not captured'; $fail++ }
+        $svc = @($script:Backup.Values | Where-Object { $_.Type -eq 'svc' })[0]
+        if (-not $svc -or -not $svc.StartType -or $null -eq $svc.Delayed) { Write-Host 'FAIL: service start type or delayed start was not captured'; $fail++ }
+        Save-Backup
+        if (-not (Test-Path -LiteralPath $temp)) { Write-Host 'FAIL: backup file was not written'; $fail++ }
+        $script:Backup = [ordered]@{}
+        Import-Backup
+        if (@($script:Backup.Keys).Count -ne 2) { Write-Host 'FAIL: backup file did not load back'; $fail++ }
+        Write-Host ("BACKUP TEST entries={0} reg={1} svc={2} fails={3}" -f @($script:Backup.Keys).Count, $(if ($reg) { $reg.Kind } else { 'none' }), $(if ($svc) { $svc.StartType } else { 'none' }), $fail)
+    } catch {
+        Write-Host ('FAIL: backup test crashed: ' + $_.Exception.Message)
+        $fail++
+    } finally {
+        $script:Recording = $false
+        $script:BackupPath = $oldPath
+        $script:Backup = [ordered]@{}
+        Import-Backup
+        if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue }
+    }
+    $global:LASTEXITCODE = $fail
+    if ($script:InMemory) { return }
+    exit $fail
+}
+
+if ($RestoreTest) {
+    $fail = 0
+    $probe = 'HKCU:\Software\JordansPCOptimizerTest'
+    $made = $false
+    try {
+        if (-not (Test-Path -LiteralPath $probe)) { New-Item -Path $probe -Force | Out-Null; $made = $true }
+        $script:Recording = $false
+        $script:Backup = [ordered]@{}
+        New-ItemProperty -LiteralPath $probe -Name 'Probe' -Value 7 -PropertyType DWord -Force | Out-Null
+        $script:Recording = $true
+        Set-RegValue -Path $probe -Name 'Probe' -Value 1 -Kind DWord
+        $script:Recording = $false
+        [void](Restore-BackupEntry @($script:Backup.Values)[0])
+        $after = Get-RegValue $probe 'Probe'
+        if ($after -ne 7) { Write-Host "FAIL: the saved value came back as '$after', expected 7"; $fail++ }
+        $script:Backup = [ordered]@{}
+        Remove-RegValue $probe 'Probe'
+        $script:Recording = $true
+        Set-RegValue -Path $probe -Name 'Probe' -Value 5 -Kind DWord
+        $script:Recording = $false
+        [void](Restore-BackupEntry @($script:Backup.Values)[0])
+        $gone = Get-RegValue $probe 'Probe'
+        if ($null -ne $gone) { Write-Host "FAIL: a value that did not exist came back as '$gone'"; $fail++ }
+        Write-Host ("RESTORE TEST value={0} absent={1} fails={2}" -f $after, $gone, $fail)
+    } catch {
+        Write-Host ('FAIL: restore test crashed: ' + $_.Exception.Message)
+        $fail++
+    } finally {
+        $script:Recording = $false
+        $script:Backup = [ordered]@{}
+        if (Test-Path -LiteralPath $probe) {
+            if ($made) { Remove-Item -LiteralPath $probe -Recurse -Force -ErrorAction SilentlyContinue }
+            else { Remove-RegValue $probe 'Probe' }
+        }
+    }
+    $global:LASTEXITCODE = $fail
+    if ($script:InMemory) { return }
+    exit $fail
+}
+
 # Elevation: tweaks need admin rights.
 $principal = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
 $isAdmin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 
 # Single instance: a second run raises the open window and exits.
-if (-not $SmokeTest -and -not $SliderTest -and -not $SearchTest -and -not $FeatureTest) {
+if (-not $SmokeTest -and -not $SliderTest -and -not $SearchTest -and -not $FeatureTest -and -not $ApplyTest) {
     $instanceReady = $true
     try {
         if (-not ('Jordans.Focus' -as [type])) {
@@ -3287,7 +3592,7 @@ if (-not $SmokeTest -and -not $SliderTest -and -not $SearchTest -and -not $Featu
         $script:FocusEvent = New-Object System.Threading.EventWaitHandle($false, [System.Threading.EventResetMode]::AutoReset, $focusName)
     }
 }
-if (-not $isAdmin -and -not $SmokeTest -and -not $FeatureTest -and -not $NoElevate) {
+if (-not $isAdmin -and -not $SmokeTest -and -not $FeatureTest -and -not $NoElevate -and -not $ApplyTest) {
     $runFile = $null
     try {
         $runFile = Get-RunFile
@@ -3625,6 +3930,7 @@ function New-RuleHeader {
 
 function Show-AppDialog {
     param([string]$Title, [string]$Body, [string]$OkText = 'Continue', [string]$CancelText = 'Cancel', [switch]$Info)
+    if ($script:TestAutoOk -and $ApplyTest) { return $true }
     Hide-MoreMenu
     $window.FindName('DialogTitle').Text = $Title
     $window.FindName('DialogBody').Text = $Body
@@ -4049,6 +4355,11 @@ function New-Card {
             param($s, $e)
             $tweak = $s.Tag
             if ($script:Busy) { return }
+            $body = $tweak.Desc
+            if ($tweak.Note) { $body += "`r`n`r`n" + $tweak.Note }
+            $body += "`r`n`r`nThis runs once. Nothing is saved to put back."
+            $ok = Show-AppDialog -Title ("Run {0}?" -f $tweak.Name) -Body $body -OkText 'Run now' -CancelText 'Cancel'
+            if (-not $ok) { return }
             $script:Busy = $true
             $script:Bar.Value = 40
             $script:Status.Text = "Running: $($tweak.Name)"
@@ -4730,7 +5041,12 @@ function Invoke-Apply {
     $okText = if ($items.Count -eq 1) { 'Apply 1' } else { "Apply $($items.Count)" }
     $list = ($items | ForEach-Object { '  - ' + $_.Name }) -join "`r`n"
     $lead = if ($items.Count -eq 1) { 'This change applies now:' } else { 'These changes apply now:' }
-    $body = "$lead`r`n`r`n$list`r`n`r`nThe Activity log shows each result. Some changes need a restart or sign-out to take effect. Restore Windows defaults puts the Windows defaults back."
+    $noUndo = @($items | Where-Object { -not $_.Undo })
+    $body = "$lead`r`n`r`n$list`r`n`r`nFor each registry value and service it writes, the app saves the current value first, and More > Put back my values returns it. Scheduled tasks, app removals, power plans and the network reset are not in that backup."
+    if ($noUndo.Count -gt 0) {
+        $body += "`r`n`r`nWindows has no switch back for: " + ((@($noUndo | ForEach-Object { $_.Name })) -join ', ') + '.'
+    }
+    $body += "`r`n`r`nRestore Windows defaults sets the Windows default instead. Some changes need a restart or sign-out."
     $ok = Show-AppDialog -Title $title -Body $body -OkText $okText
     if (-not $ok) { return }
 
@@ -4754,19 +5070,25 @@ function Invoke-Apply {
     }
 
     $i = 0
-    foreach ($t in $items) {
-        $i++
-        $script:Bar.Value = [math]::Round(100 * $i / $items.Count)
-        $script:Status.Text = "Applying $i of $($items.Count): $($t.Name)"
-        DoEvents
-        Write-Log "APPLY  $($t.Name)"
-        try {
-            & $t.Apply $t 2>&1 | ForEach-Object { Write-Log "  $_" }
-            $script:State[$t.Id] = $false
-            Write-Log "OK     $($t.Name)"
-        } catch {
-            Write-Log "ERROR  $($t.Name): $($_.Exception.Message)" 'error'
+    $script:Recording = $true
+    try {
+        foreach ($t in $items) {
+            $i++
+            $script:Bar.Value = [math]::Round(100 * $i / $items.Count)
+            $script:Status.Text = "Applying $i of $($items.Count): $($t.Name)"
+            DoEvents
+            Write-Log "APPLY  $($t.Name)"
+            try {
+                & $t.Apply $t 2>&1 | ForEach-Object { Write-Log "  $_" }
+                $script:State[$t.Id] = $false
+                Write-Log "OK     $($t.Name)"
+            } catch {
+                Write-Log "ERROR  $($t.Name): $($_.Exception.Message)" 'error'
+            }
+            Save-Backup
         }
+    } finally {
+        $script:Recording = $false
     }
     $script:Bar.Value = 0
     $fail = @($items | Where-Object { $script:State[$_.Id] }).Count
@@ -4792,7 +5114,7 @@ function Invoke-Undo {
         return
     }
 
-    $ok = Show-AppDialog -Title ("Restore Windows defaults for {0}?" -f (Get-ChangeText $items.Count)) -Body 'This puts the Windows defaults back for the changes marked Active. Values you set before this app are not restored.' -OkText 'Restore defaults' -CancelText 'Keep changes'
+    $ok = Show-AppDialog -Title ("Restore Windows defaults for {0}?" -f (Get-ChangeText $items.Count)) -Body 'This puts the Windows defaults back for the changes marked Active. It does not return your own earlier values; use More > Put back my values for those.' -OkText 'Restore defaults' -CancelText 'Keep changes'
     if (-not $ok) { return }
 
     $script:Busy = $true
@@ -4821,6 +5143,57 @@ function Invoke-Undo {
     Save-Settings
     if ($fail -eq 0) { Show-Toast ("Restored the Windows defaults for {0}." -f (Get-ChangeText $items.Count)) }
     else { Show-Toast ("{0} did not finish. See Activity." -f (Get-ChangeText $fail)) 'warn' }
+}
+
+function Invoke-PutBack {
+    if ($script:Busy) { return }
+    if (-not $isAdmin -and -not $ApplyTest) {
+        Write-Log 'Put back needs administrator rights.' 'warn'
+        [void](Show-AppDialog -Title 'Put back needs administrator rights' -Body 'Close the app, then open it normally so Windows asks for administrator rights. Some saved values are under HKLM, and Windows blocks those writes without that access.' -OkText 'Close' -Info)
+        return
+    }
+    $count = @($script:Backup.Keys).Count
+    if ($count -eq 0) {
+        Write-Log 'No saved values to put back.'
+        Show-Toast 'No saved values yet. Apply a change first.' 'warn'
+        return
+    }
+
+    $body = "This puts back {0} saved before this app changed them. It does not touch app removals, scheduled tasks, the network reset or Windows updates. Values saved by an older batch are included." -f (Get-CountText $count 'value')
+    $ok = Show-AppDialog -Title 'Put back your saved values?' -Body $body -OkText 'Put back' -CancelText 'Keep as is'
+    if (-not $ok) { return }
+
+    $script:Busy = $true
+    $script:Recording = $false
+    Open-LogDrawer
+    $script:Bar.Value = 0
+    $i = 0
+    $fail = 0
+    foreach ($key in @($script:Backup.Keys)) {
+        $e = $script:Backup[$key]
+        $i++
+        $script:Bar.Value = [math]::Round(100 * $i / $count)
+        $label = if ($e.Type -eq 'svc') { 'service ' + $e.Name } else { $e.Name + ' in ' + $e.Path }
+        $script:Status.Text = "Putting back $i of $($count): $label"
+        DoEvents
+        try {
+            Restore-BackupEntry $e
+            $script:Backup.Remove($key)
+        } catch {
+            $fail++
+            Write-Log "ERROR  put back $label : $($_.Exception.Message)" 'error'
+        }
+    }
+    $script:Bar.Value = 0
+    Save-Backup
+    $left = @($script:Backup.Keys).Count
+    $script:Status.Text = if ($fail -eq 0) { 'Your saved values are back.' } else { "Put back $($count - $left) of $(Get-CountText $count 'value'). $fail did not finish. See Activity." }
+    $script:Busy = $false
+    Reset-DetectCache
+    Show-List
+    Save-Settings
+    if ($fail -eq 0) { Show-Toast 'Your saved values are back.' }
+    else { Show-Toast ("{0} values were not put back. See Activity." -f $left) 'warn' }
 }
 
 # ---------------------------------------------------------------- ping + dns
@@ -5916,10 +6289,44 @@ $script:AppCatalog = @(
     [pscustomobject]@{ Group = 'Security'; Name = 'Tailscale'; Id = 'Tailscale.Tailscale'; Desc = 'Private mesh VPN based on WireGuard.' }
     [pscustomobject]@{ Group = 'Security'; Name = 'Proton VPN'; Id = 'Proton.ProtonVPN'; Desc = 'Privacy VPN from Proton.' }
     [pscustomobject]@{ Group = 'Security'; Name = 'Malwarebytes'; Id = 'Malwarebytes.Malwarebytes'; Desc = 'Malware scanner and removal tool.' }
+    [pscustomobject]@{ Group = 'Development'; Name = 'Visual Studio 2022 Community'; Id = 'Microsoft.VisualStudio.2022.Community'; Desc = 'Full IDE for .NET, C++ and game code on Windows.' }
+    [pscustomobject]@{ Group = 'Development'; Name = 'IntelliJ IDEA Community'; Id = 'JetBrains.IntelliJIDEA.Community'; Desc = 'Java and Kotlin IDE with refactoring and debug tools.' }
+    [pscustomobject]@{ Group = 'Development'; Name = 'PyCharm Community'; Id = 'JetBrains.PyCharm.Community'; Desc = 'Python IDE with a debugger, tests and virtual environments.' }
+    [pscustomobject]@{ Group = 'Development'; Name = 'DBeaver Community'; Id = 'DBeaver.DBeaver.Community'; Desc = 'Database client for PostgreSQL, MySQL, SQLite and more.' }
+    [pscustomobject]@{ Group = 'Development'; Name = 'GitHub CLI'; Id = 'GitHub.cli'; Desc = 'Work with issues, pull requests and releases from a terminal.' }
+    [pscustomobject]@{ Group = 'Utilities'; Name = 'WinRAR'; Id = 'RARLab.WinRAR'; Desc = 'Archive tool for RAR, ZIP and many other formats.' }
+    [pscustomobject]@{ Group = 'Utilities'; Name = 'NanaZip'; Id = 'M2Team.NanaZip'; Desc = 'Small modern archive tool with a Windows 11 menu.' }
+    [pscustomobject]@{ Group = 'Utilities'; Name = 'PuTTY'; Id = 'PuTTY.PuTTY'; Desc = 'SSH and serial terminal for servers and network gear.' }
+    [pscustomobject]@{ Group = 'Utilities'; Name = 'Wireshark'; Id = 'WiresharkFoundation.Wireshark'; Desc = 'Read network traffic packet by packet.' }
+    [pscustomobject]@{ Group = 'Utilities'; Name = 'TeamViewer'; Id = 'TeamViewer.TeamViewer'; Desc = 'Remote control and support sessions.' }
+    [pscustomobject]@{ Group = 'Utilities'; Name = 'AnyDesk'; Id = 'AnyDesk.AnyDesk'; Desc = 'Fast remote desktop for help and work.' }
+    [pscustomobject]@{ Group = 'Utilities'; Name = 'Parsec'; Id = 'Parsec.Parsec'; Desc = 'Low-latency remote desktop for games and work.' }
+    [pscustomobject]@{ Group = 'Utilities'; Name = 'Moonlight'; Id = 'MoonlightGameStreamingProject.Moonlight'; Desc = 'Play a game from another PC on this screen.' }
+    [pscustomobject]@{ Group = 'Utilities'; Name = 'Sunshine'; Id = 'LizardByte.Sunshine'; Desc = 'Share this PC screen to Moonlight with low delay.' }
+    [pscustomobject]@{ Group = 'Utilities'; Name = 'MSI Afterburner'; Id = 'Guru3D.Afterburner'; Desc = 'GPU clock, fan and power controls with an on-screen display.' }
+    [pscustomobject]@{ Group = 'Utilities'; Name = 'GPU-Z'; Id = 'TechPowerUp.GPU-Z'; Desc = 'Read GPU model, clocks, temperature and sensors.' }
+    [pscustomobject]@{ Group = 'Utilities'; Name = 'CrystalDiskMark'; Id = 'CrystalDewWorld.CrystalDiskMark'; Desc = 'Measure drive read and write speed.' }
+    [pscustomobject]@{ Group = 'Utilities'; Name = 'WinSCP'; Id = 'WinSCP.WinSCP'; Desc = 'Copy files over SFTP, FTP and SCP with a simple window.' }
+    [pscustomobject]@{ Group = 'Productivity'; Name = 'ONLYOFFICE'; Id = 'ONLYOFFICE.DesktopEditors'; Desc = 'Documents, sheets and slides that open Office files.' }
+    [pscustomobject]@{ Group = 'Productivity'; Name = 'Joplin'; Id = 'Joplin.Joplin'; Desc = 'Private notes and to-do lists with sync and encryption.' }
+    [pscustomobject]@{ Group = 'Productivity'; Name = 'Logseq'; Id = 'Logseq.Logseq'; Desc = 'Outliner notes for daily pages and linked ideas.' }
+    [pscustomobject]@{ Group = 'Productivity'; Name = 'Anki'; Id = 'Anki.Anki'; Desc = 'Flash cards with spaced repetition for study.' }
+    [pscustomobject]@{ Group = 'Productivity'; Name = 'SumatraPDF'; Id = 'SumatraPDF.SumatraPDF'; Desc = 'Very light PDF, EPUB and comic reader.' }
+    [pscustomobject]@{ Group = 'Productivity'; Name = 'Acrobat Reader'; Id = 'Adobe.Acrobat.Reader.64-bit'; Desc = 'Open, sign and comment on PDF files.' }
+    [pscustomobject]@{ Group = 'Games'; Name = 'Ubisoft Connect'; Id = 'Ubisoft.Connect'; Desc = 'Ubisoft game library and launcher.' }
+    [pscustomobject]@{ Group = 'Games'; Name = 'Rockstar Games Launcher'; Id = 'RockstarGames.Launcher'; Desc = 'Rockstar game library and launcher.' }
+    [pscustomobject]@{ Group = 'Games'; Name = 'Amazon Games'; Id = 'Amazon.Games'; Desc = 'Amazon game library and launcher.' }
+    [pscustomobject]@{ Group = 'Games'; Name = 'itch.io'; Id = 'ItchIo.Itch'; Desc = 'Indie game store and launcher.' }
+    [pscustomobject]@{ Group = 'Security'; Name = 'VeraCrypt'; Id = 'IDRIX.VeraCrypt'; Desc = 'Encrypted disk containers and hidden volumes.' }
+    [pscustomobject]@{ Group = 'Security'; Name = 'Cryptomator'; Id = 'Cryptomator.Cryptomator'; Desc = 'Encrypt files before they reach cloud storage.' }
+    [pscustomobject]@{ Group = 'Security'; Name = 'Mullvad VPN'; Id = 'MullvadVPN.MullvadVPN'; Desc = 'Privacy VPN with simple accounts and no logs.' }
+    [pscustomobject]@{ Group = 'Security'; Name = 'NordVPN'; Id = 'NordSecurity.NordVPN'; Desc = 'VPN client for many countries and devices.' }
 )
 $script:AppGroupOrder = @('AI', 'Browsers', 'Development', 'Utilities', 'Media', 'Productivity', 'Communication', 'Games', 'Security')
 $script:AppChecks = New-Object System.Collections.ArrayList
 $script:AppSelected = @{}
+$script:HideInstalledApps = $false
+$script:AppShownIds = @()
 $script:AppInstalledCache = $null
 $script:AppMatchCount = 0
 $script:AppsDone = @{}
@@ -5973,8 +6380,48 @@ function Get-WingetInstalled {
 
 function Update-AppTicks {
     $n = @($script:AppSelected.Keys).Count
-    if ($script:AppCount) { $script:AppCount.Text = if ($n -eq 1) { '1 selected' } else { "$n selected" } }
+    if ($script:AppCount) { $script:AppCount.Text = "$n of $($script:AppCatalog.Count) selected" }
     if ($script:AppInstallBtn) { $script:AppInstallBtn.IsEnabled = ($n -gt 0) -and (-not $script:Busy) -and $script:WingetReady }
+}
+
+function Select-AppIds {
+    param([string[]]$Ids)
+    $set = @{}
+    foreach ($id in @($Ids)) { if ($id) { $set[$id] = $true } }
+    foreach ($cb in @($script:AppChecks)) {
+        if ($cb -and $cb.Tag -and $set.ContainsKey($cb.Tag.Id)) { $cb.IsChecked = $true }
+    }
+    Update-AppTicks
+}
+
+function New-AppGroupHeader {
+    param([string]$Group, $Apps)
+    $grid = New-Object System.Windows.Controls.Grid
+    $grid.Margin = [System.Windows.Thickness]::new(4, 18, 0, 4)
+    $c0 = New-Object System.Windows.Controls.ColumnDefinition
+    $c0.Width = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star)
+    $c1 = New-Object System.Windows.Controls.ColumnDefinition
+    $c1.Width = [System.Windows.GridLength]::Auto
+    [void]$grid.ColumnDefinitions.Add($c0)
+    [void]$grid.ColumnDefinitions.Add($c1)
+    $lab = New-Object System.Windows.Controls.TextBlock
+    $lab.Text = $Group + '  |  ' + (Get-CountText $Apps.Count 'app')
+    $lab.FontSize = 12
+    $lab.FontWeight = 'SemiBold'
+    $lab.Foreground = Br 'ink3'
+    $lab.VerticalAlignment = 'Center'
+    [void]$grid.Children.Add($lab)
+    $btn = New-Object System.Windows.Controls.Button
+    $btn.Content = 'Select group'
+    $btn.Style = $window.FindResource('Flat')
+    $btn.FontSize = 11.5
+    $btn.Padding = [System.Windows.Thickness]::new(8, 1, 8, 1)
+    $btn.MinHeight = 22
+    $btn.Tag = @($Apps | ForEach-Object { $_.Id })
+    $btn.Add_Click({ param($s, $e) Select-AppIds $s.Tag })
+    [System.Windows.Controls.Grid]::SetColumn($btn, 1)
+    [void]$grid.Children.Add($btn)
+    return $grid
 }
 
 function New-AppRow {
@@ -6062,7 +6509,7 @@ function New-AppsPanel {
     $h.Foreground = Br 'ink'
     [void]$hs.Children.Add($h)
     $d = New-Object System.Windows.Controls.TextBlock
-    $d.Text = 'Select the apps you want. Winget downloads them when you press Install selected. The search box filters by app, group or package ID and keeps your selection. AI apps may need an account, model file or API key. The app itself downloads nothing.'
+    $d.Text = 'Select the apps you want, or press Select essentials for a common set. Winget downloads them when you press Install selected. Search filters by app, group or package ID and keeps your selection. Hide installed takes apps Windows already has off the list. AI apps may need an account, model file or API key. The app itself downloads nothing.'
     $d.FontSize = 13
     $d.Foreground = Br 'ink3'
     $d.TextWrapping = 'Wrap'
@@ -6077,20 +6524,45 @@ function New-AppsPanel {
     $meta.Margin = [System.Windows.Thickness]::new(0, 8, 0, 0)
     [void]$hs.Children.Add($meta)
 
-    $row = New-Object System.Windows.Controls.StackPanel
-    $row.Orientation = 'Horizontal'
+    $row = New-Object System.Windows.Controls.WrapPanel
     $row.Margin = [System.Windows.Thickness]::new(0, 12, 0, 0)
     $install = New-Object System.Windows.Controls.Button
     $install.Content = 'Install selected'
     $install.Style = $window.FindResource('Primary')
     $install.IsEnabled = $false
-    $install.Margin = [System.Windows.Thickness]::new(0, 0, 8, 0)
+    $install.Margin = [System.Windows.Thickness]::new(0, 0, 8, 6)
     $install.Add_Click({ Install-SelectedApps })
     [void]$row.Children.Add($install)
+    $essentials = New-Object System.Windows.Controls.Button
+    $essentials.Content = 'Select essentials'
+    $essentials.Style = $window.FindResource('Flat')
+    $essentials.Margin = [System.Windows.Thickness]::new(0, 0, 8, 6)
+    $essentials.ToolTip = 'Chrome, 7-Zip, VLC, PowerToys, Discord, Steam, VS Code and other common apps in this view'
+    $essentials.Add_Click({
+        Select-AppIds @('Google.Chrome', 'Mozilla.Firefox', '7zip.7zip', 'VideoLAN.VLC', 'Microsoft.PowerToys', 'Notepad++.Notepad++', 'Discord.Discord', 'Valve.Steam', 'Microsoft.VisualStudioCode', 'Git.Git', 'Bitwarden.Bitwarden', 'Spotify.Spotify')
+    })
+    [void]$row.Children.Add($essentials)
+    $shown = New-Object System.Windows.Controls.Button
+    $shown.Content = 'Select shown'
+    $shown.Style = $window.FindResource('Flat')
+    $shown.Margin = [System.Windows.Thickness]::new(0, 0, 8, 6)
+    $shown.ToolTip = 'Selects every app that this search shows'
+    $shown.Add_Click({ Select-AppIds $script:AppShownIds })
+    [void]$row.Children.Add($shown)
+    $hide = New-Object System.Windows.Controls.CheckBox
+    $hide.Content = 'Hide installed'
+    $hide.FontSize = 12
+    $hide.Foreground = Br 'ink2'
+    $hide.VerticalAlignment = 'Center'
+    $hide.Margin = [System.Windows.Thickness]::new(0, 2, 12, 6)
+    $hide.IsChecked = [bool]$script:HideInstalledApps
+    $hide.Add_Checked({ $script:HideInstalledApps = $true; Show-Apps })
+    $hide.Add_Unchecked({ $script:HideInstalledApps = $false; Show-Apps })
+    [void]$row.Children.Add($hide)
     $clear = New-Object System.Windows.Controls.Button
     $clear.Content = 'Clear selection'
     $clear.Style = $window.FindResource('Flat')
-    $clear.Margin = [System.Windows.Thickness]::new(0, 0, 12, 0)
+    $clear.Margin = [System.Windows.Thickness]::new(0, 0, 12, 6)
     $clear.Add_Click({
         $script:AppSelected.Clear()
         foreach ($cb in @($script:AppChecks)) { if ($cb) { $cb.IsChecked = $false } }
@@ -6102,6 +6574,7 @@ function New-AppsPanel {
     $count.FontSize = 12
     $count.Foreground = Br 'ink3'
     $count.VerticalAlignment = 'Center'
+    $count.Margin = [System.Windows.Thickness]::new(0, 2, 0, 6)
     [void]$row.Children.Add($count)
     $script:AppCount = $count
     $script:AppInstallBtn = $install
@@ -6137,6 +6610,10 @@ function New-AppsPanel {
     $installed = Get-WingetInstalled
     foreach ($id in $script:AppsDone.Keys) { $installed[$id] = $true }
     $matches = @(Get-AppMatches)
+    if ($script:HideInstalledApps) {
+        $matches = @($matches | Where-Object { -not $installed[$_.Id] })
+    }
+    $script:AppShownIds = @($matches | ForEach-Object { $_.Id })
     $script:AppMatchCount = $matches.Count
 
     if ($matches.Count -eq 0) {
@@ -6146,13 +6623,14 @@ function New-AppsPanel {
         $empty.Margin = [System.Windows.Thickness]::new(0, 10, 0, 0)
         $es = New-Object System.Windows.Controls.StackPanel
         $e1 = New-Object System.Windows.Controls.TextBlock
-        $e1.Text = ('Nothing matches "{0}" in the app list.' -f $script:Search)
+        $hidden = (-not $script:Search) -and $script:HideInstalledApps
+        $e1.Text = if ($hidden) { 'Every app in this list is installed.' } else { ('Nothing matches "{0}" in the app list.' -f $script:Search) }
         $e1.FontFamily = New-Object System.Windows.Media.FontFamily $script:FDisplay
         $e1.FontSize = 16
         $e1.FontWeight = 'SemiBold'
         $e1.Foreground = Br 'ink'
         $e2 = New-Object System.Windows.Controls.TextBlock
-        $e2.Text = 'Try a shorter word, a group name such as AI, or clear the search to see all ' + $script:AppCatalog.Count + ' apps.'
+        $e2.Text = if ($hidden) { 'Turn off Hide installed to see all ' + $script:AppCatalog.Count + ' apps.' } else { 'Try a shorter word, a group name such as AI, or clear the search to see all ' + $script:AppCatalog.Count + ' apps.' }
         $e2.FontSize = 13
         $e2.Foreground = Br 'ink3'
         $e2.TextWrapping = 'Wrap'
@@ -6163,6 +6641,7 @@ function New-AppsPanel {
         $e3.HorizontalAlignment = 'Left'
         $e3.Margin = [System.Windows.Thickness]::new(0, 14, 0, 0)
         $e3.Add_Click({ $script:SearchBox.Text = ''; $script:Status.Text = 'Search cleared.' })
+        if ($hidden) { $e3.Visibility = 'Collapsed' }
         [void]$es.Children.Add($e1)
         [void]$es.Children.Add($e2)
         [void]$es.Children.Add($e3)
@@ -6175,7 +6654,7 @@ function New-AppsPanel {
     foreach ($group in $script:AppGroupOrder) {
         $apps = @($matches | Where-Object { $_.Group -eq $group })
         if ($apps.Count -eq 0) { continue }
-        [void]$root.Children.Add((New-GroupHeader $group))
+        [void]$root.Children.Add((New-AppGroupHeader $group $apps))
         $card = New-Object System.Windows.Controls.Border
         $card.Style = $window.FindResource('Card')
         $card.Padding = [System.Windows.Thickness]::new(14, 10, 14, 10)
@@ -6769,6 +7248,13 @@ function Show-Tuning {
 function Show-MoreMenu {
     $m = $window.FindName('MoreMenu')
     if (-not $m) { return }
+    $pb = $window.FindName('BtnPutBack')
+    if ($pb) {
+        $saved = @($script:Backup.Keys).Count
+        $pb.Content = if ($saved -gt 0) { "Put back my values ($saved)" } else { 'Put back my values' }
+        $pb.ToolTip = if ($saved -gt 0) { "Returns $saved values saved before this app changed them" } else { 'No saved values yet. Apply a change first.' }
+        $pb.IsEnabled = $saved -gt 0
+    }
     $top = 210
     $bar = $window.FindName('ActionBar')
     $parent = $m.Parent
@@ -6867,6 +7353,7 @@ $window.FindName('ChipOff').Add_Click({ Set-StateFilter 'Off' })
 
 $script:BtnApply.Add_Click({ Invoke-Apply })
 $script:BtnUndo.Add_Click({ Hide-MoreMenu; Invoke-Undo })
+$window.FindName('BtnPutBack').Add_Click({ Hide-MoreMenu; Invoke-PutBack })
 $script:BtnScan.Add_Click({ Hide-MoreMenu; Rescan-State })
 $window.FindName('RestoreChk').Add_Checked({ Save-Settings })
 $window.FindName('RestoreChk').Add_Unchecked({ Save-Settings })
@@ -6886,7 +7373,7 @@ $window.FindName('BtnOpenLog').Add_Click({ try { Start-Process notepad.exe $scri
 $window.FindName('BtnOpenLogMenu').Add_Click({ Hide-MoreMenu; try { Start-Process notepad.exe $script:LogPath } catch { Show-Toast 'Could not open the log file.' 'danger' } })
 $window.FindName('BtnAbout').Add_Click({
     Hide-MoreMenu
-    $about = "A local build, no version number. $($script:Tweaks.Count) Windows changes and $($script:GameOptions.Count) per game. No telemetry leaves this PC.`r`n`r`nLog: $($script:LogPath)`r`nSettings: $($script:SettingsPath)"
+    $about = "A local build, no version number. $($script:Tweaks.Count) Windows changes and $($script:GameOptions.Count) per game. No telemetry leaves this PC.`r`n`r`nBefore each change the app saves the old value, so More > Put back my values can return it.`r`n`r`nLog: $($script:LogPath)`r`nSettings: $($script:SettingsPath)`r`nValue backup: $($script:BackupPath)"
     [void](Show-AppDialog -Title 'About' -Body $about -OkText 'Close' -Info)
 })
 $window.Add_PreviewMouseDown({
@@ -7120,7 +7607,7 @@ if ($SmokeTest) {
 if ($FeatureTest) {
     $fails = 0
     $apps = @($script:AppCatalog)
-    if ($apps.Count -ne 109) { Write-Host "FAIL: app catalog has $($apps.Count) entries, expected 109"; $fails++ }
+    if ($apps.Count -ne 141) { Write-Host "FAIL: app catalog has $($apps.Count) entries, expected 141"; $fails++ }
     $ids = @{}
     foreach ($app in $apps) {
         foreach ($field in 'Group', 'Name', 'Id', 'Desc') {
@@ -7162,4 +7649,91 @@ $script:FocusTimer.Add_Tick({
     } catch { }
 })
 $script:FocusTimer.Start()
+
+if ($ApplyTest) {
+    $script:ApplyTestResult = 1
+    $script:ApplyTestTimer = New-Object System.Windows.Threading.DispatcherTimer
+    $script:ApplyTestTimer.Interval = [TimeSpan]::FromMilliseconds(4000)
+    $script:ApplyTestTimer.Add_Tick({
+        $script:ApplyTestTimer.Stop()
+        $script:TestAutoOk = $true
+        $fail = 0
+        $probe = 'HKCU:\Software\JordansPCOptimizerTest'
+        $testDir = Join-Path ([IO.Path]::GetTempPath()) ('jpo-e2e-' + [guid]::NewGuid().ToString('N'))
+        $oldSettings = $script:SettingsPath
+        $oldBackup = $script:BackupPath
+        $oldActive = $script:Active
+        try {
+            New-Item -ItemType Directory -Path $testDir -Force | Out-Null
+            $script:SettingsPath = Join-Path $testDir 'settings.json'
+            $script:BackupPath = Join-Path $testDir 'backup.json'
+            $script:Backup = [ordered]@{}
+            if (Test-Path -LiteralPath $probe) { Remove-Item -LiteralPath $probe -Recurse -Force -ErrorAction SilentlyContinue }
+            $test = New-Tweak -Id 'e2e-value' -Name 'E2E test value' -Cat 'System' -Desc 'Test only. Writes a value in the app test key.' -Reg @(@{ Path = $probe; Name = 'E2E'; Value = 1 })
+            $script:Active = @($script:Tweaks) + @($test)
+            $script:Filter = 'All'
+            $script:StateFilter = 'All'
+            $script:State['e2e-value'] = $true
+            $script:Applied['e2e-value'] = $false
+            $restore = $window.FindName('RestoreChk')
+            if ($restore) { $restore.IsChecked = $false }
+            New-Item -Path $probe -Force | Out-Null
+            New-ItemProperty -LiteralPath $probe -Name 'E2E' -Value 7 -PropertyType DWord -Force | Out-Null
+
+            Invoke-Apply
+            $applied = Get-RegValue $probe 'E2E'
+            if ($applied -ne 1) { Write-Host "FAIL: apply left '$applied', expected 1"; $fail++ }
+            $saved = @($script:Backup.Keys).Count
+            if ($saved -ne 1) { Write-Host "FAIL: $saved values were saved, expected 1"; $fail++ }
+            $fileThere = Test-Path -LiteralPath $script:BackupPath
+            if (-not $fileThere) {
+                Write-Host 'FAIL: apply did not write the backup file'
+                $fail++
+            } else {
+                try {
+                    $onDisk = @((Get-Content -LiteralPath $script:BackupPath -Raw -ErrorAction Stop | ConvertFrom-Json).Items)
+                    if (@($onDisk | Where-Object { $_.Name -eq 'E2E' }).Count -ne 1) {
+                        Write-Host 'FAIL: the backup file does not hold the test value'
+                        $fail++
+                    }
+                } catch {
+                    Write-Host ('FAIL: the backup file cannot be read: ' + $_.Exception.Message)
+                    $fail++
+                }
+            }
+
+            Set-RegValue -Path $probe -Name 'E2E' -Value 5 -Kind DWord
+            $outside = Get-RegValue $probe 'E2E'
+            if ($outside -ne 5) { Write-Host "FAIL: the outside change left '$outside', expected 5"; $fail++ }
+
+            Invoke-PutBack
+            $back = Get-RegValue $probe 'E2E'
+            if ($back -ne 7) { Write-Host "FAIL: put back left '$back', expected 7"; $fail++ }
+            $left = @($script:Backup.Keys).Count
+            if ($left -ne 0) { Write-Host "FAIL: $left values stayed in the backup"; $fail++ }
+            if (Test-Path -LiteralPath $script:BackupPath) { Write-Host 'FAIL: the backup file stayed'; $fail++ }
+            Write-Host ("APPLY TEST applied={0} saved={1} file={2} outside={3} putback={4} left={5} fails={6}" -f $applied, $saved, $fileThere, $outside, $back, $left, $fail)
+        } catch {
+            Write-Host ('FAIL: apply test crashed: ' + $_.Exception.Message)
+            $fail++
+        } finally {
+            $script:Recording = $false
+            $script:TestAutoOk = $false
+            if (Test-Path -LiteralPath $probe) { Remove-Item -LiteralPath $probe -Recurse -Force -ErrorAction SilentlyContinue }
+            $script:SettingsPath = $oldSettings
+            $script:BackupPath = $oldBackup
+            $script:Active = $oldActive
+            $script:State.Remove('e2e-value')
+            $script:Applied.Remove('e2e-value')
+            $script:Backup = [ordered]@{}
+            Import-Backup
+            if (Test-Path -LiteralPath $testDir) { Remove-Item -LiteralPath $testDir -Recurse -Force -ErrorAction SilentlyContinue }
+        }
+        $script:ApplyTestResult = $fail
+        $window.Close()
+    })
+    $script:ApplyTestTimer.Start()
+}
+
 [void]$window.ShowDialog()
+if ($ApplyTest) { exit ([int]$script:ApplyTestResult) }

@@ -1,10 +1,23 @@
 # Jordan's PC Optimizer
 
 A Windows tweak, app installer, GPU tuning and network panel in one PowerShell file. A neutral
-dark or light surface with one blue accent. The 163 Windows changes are dense rows: a title and a
+dark or light surface with one blue accent. The 193 Windows changes are dense rows: a title and a
 one-line effect, with a caution mark when a change can misbehave on some PCs. State and selection
 are separate: a change that is already on shows a green **Active** label, and only pending changes
 carry a checkbox.
+
+## Why this app
+
+- **It saves your old value.** Before it writes a registry value or a service, it stores what was
+  there. **More > Put back my values** returns it. Restore Windows defaults only sets the Windows
+  default back, and most tweak scripts offer no return path at all.
+- **It says when Windows has no switch back.** The Apply panel names every change in the batch that
+  cannot be undone before you press Apply.
+- **It has tools a tweak script does not.** The Ping lab, per-game profiles and the NVIDIA curves
+  live beside the Windows changes, in the same window.
+- **It explains every row.** All 193 changes have a one-line effect, a risk label and a note when a
+  PC can misbehave.
+- **It runs no remote script.** One PowerShell file, winget only for the apps you pick.
 
 For a Mac, use the separate [macOS tool](#macos). The Windows app does not run on macOS.
 For Linux, use the separate [Linux tool](#linux). The Windows app does not run on Linux.
@@ -131,7 +144,7 @@ window to the front.
 
 The saved state (theme, window position, selections and the game list) goes to
 `%LOCALAPPDATA%\JordansPCOptimizer`, so the next run remembers it. Remove that folder to forget
-everything. No other file is left behind.
+everything. The app also keeps `backup.json` there when it saves old values, and a plain text log.
 
 The command runs plain text. Read it in the repository before you run it. The app changes Windows
 settings. It comes with no warranty. Use it at your own risk.
@@ -186,8 +199,9 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall
    without touching changes that are already applied.
 3. Press **Apply N changes**. The panel lists them once. **Restore point** is on by default, so
    Windows tries to save a rollback point first. The status bar says if none was made.
-4. Open **More** > **Restore Windows defaults** to put Windows defaults back. It restores defaults,
-   not your old custom values.
+4. Open **More** > **Put back my values** to return the values from before this app changed them.
+   **Restore Windows defaults** sets the Windows default instead. The section below says what each
+   one covers.
 
 Search filters the change lists; Ctrl+K moves to the search field. The chips above the list show
 **All**, **Active**, **Selected** or **Off**. Ctrl+Enter applies. F5 rescans. Esc clears the search
@@ -200,19 +214,19 @@ buttons; the Windows Apply bar is hidden there.
 | Tab | What is in it |
 |---|---|
 | All changes | every Windows change, grouped, with a count per group |
-| System | power plan, Game DVR, Game Mode, hiberfil, Fast Startup, MMCSS game task, mouse acceleration, GPU scheduling |
-| Privacy | telemetry, ad ID, Start suggestions, location, Copilot, Recall, lock screen ads, Defender samples, reporting tasks |
+| System | power plan, Game DVR, Game Mode, hiberfil, Fast Startup, MMCSS game task, mouse acceleration, GPU scheduling, AutoPlay and AutoRun, Remote Assistance, Store updates, Windows Insider and compatibility services |
+| Privacy | telemetry, ad ID, Start suggestions, location, Copilot, Recall, lock screen ads, Defender samples, reporting tasks, clipboard history and sync, app diagnostics |
 | Debloat | remove installed Store apps, 62 settings from Win11Debloat and WinUtil: ads, AI, taskbar, Explorer, appearance, updates, Edge, Brave, Razer and Logitech, one-way removals |
-| Apps | 109 common apps in nine groups, including an AI section. Select apps, then **Install selected**; winget downloads them. |
-| Network | Cloudflare DNS and DoH, QoS reserve, TCP tuning, LLMNR, Teredo, low-latency NIC, IP renew, full reset |
+| Apps | 141 common apps in nine groups, including an AI section. Select apps, then **Install selected**; winget downloads them. |
+| Network | Cloudflare, Google or Quad9 DNS, Cloudflare DoH, QoS reserve, TCP tuning, LLMNR, Teredo, low-latency NIC, IP renew, full reset |
 | Games | one page per installed game, with real cover art, a speed slider and 9 Windows options |
 | Ping lab | six targets, ten pings, jitter and loss, sparkline per target, DNS race, MTU find and apply, trace route, plus four related network and CPU changes |
-| Visual | instant right-click menus and previews, animations off, file lists, extensions, classic menu, key repeat |
-| Registry | shutdown wait, app timeouts, NTFS last access and 8.3 names, long paths, icon cache, MPO, timer requests |
-| Maintenance | flush DNS, temp files, recycle bin, standby purge, shader caches, dumps, SSD trim, restore point |
+| Visual | instant right-click menus and previews, animations off, file lists, extensions, classic menu, key repeat, clock seconds, Meet Now, Ink Workspace, touch keyboard, lock screen camera and slide show, start-up sound |
+| Registry | shutdown wait, app timeouts, NTFS last access and 8.3 names, long paths, icon cache, MPO, timer requests, balloon tips, CD burning, thumbnail cache, page file at shutdown |
+| Maintenance | flush DNS, temp files, recycle bin, standby purge, shader caches, dumps, SSD trim, restore point, SFC scan, drive scan, Delivery Optimization cache, error report queue |
 | Tuning | NVIDIA clock lock, a temperature/clock curve, automatic Quiet, Balanced and Performance curves, and a power limit when the driver reports it. |
 
-163 Windows changes, including the four on the Ping lab tab. The Debloat tab also lists every installed app from the Win11Debloat and WinUtil removal lists. The Apps tab adds 109 app choices; they are not Windows changes.
+193 Windows changes, including the four on the Ping lab tab. The Debloat tab also lists every installed app from the Win11Debloat and WinUtil removal lists. The Apps tab adds 141 app choices; they are not Windows changes.
 
 ## Games
 
@@ -241,8 +255,10 @@ These are Windows settings. The graphics options inside a game are not touched.
 
 ## Apps
 
-The Apps tab has 109 common apps in nine groups. Select the apps you want and press **Install selected**.
-The app asks once, then runs `winget install` for each package. Winget downloads the app from its
+The Apps tab has 141 common apps in nine groups. Search by name or group, press **Select essentials**
+for a common set, **Select group** for one group, or **Select shown** for every search result.
+**Hide installed** takes apps Windows already has off the list. Select the apps you want and press
+**Install selected**. The app asks once, then runs `winget install` for each package. Winget downloads the app from its
 normal source. Some apps take several minutes, and a few may ask for a restart. The app does not
 bundle, mirror or download installers itself, and it does not uninstall anything.
 
@@ -318,8 +334,8 @@ The rest of the tab is 62 grouped settings taken from both tools:
 - Vendor apps: Edge debloat, Brave debloat, the Razer block, the Logitech Download Assistant block.
 - Big removals: Edge and OneDrive, one-way, with a note about what stops working.
 
-Most changes detect and restore like every other setting. The one-way changes say **Run now** and
-cannot be undone offline.
+Most changes detect and restore like every other setting. The one-way changes say **Run now**, ask
+before they run, and cannot be undone offline.
 
 ### Coverage audit
 
@@ -361,7 +377,7 @@ source item that is not a Debloat change.
 | New Outlook on, login blur on | Turns a feature on. The Debloat tab only turns things off. |
 | OOSU10 button, Adobe hosts block | Downloads a file. The app downloads nothing. |
 | Legacy control panels, install feature button | Shortcuts to Windows tools, not settings. |
-| WinUtil install list, winget and Chocolatey entries | The Apps tab has 109 curated winget choices, not WinUtil's full list, and uses no Chocolatey. It is not a Debloat change. |
+| WinUtil install list, winget and Chocolatey entries | The Apps tab has 141 curated winget choices, not WinUtil's full list, and uses no Chocolatey. It is not a Debloat change. |
 
 These tables name every source item that is not a Debloat change. No source feature is missing
 without a reason above.
@@ -399,9 +415,22 @@ position stay.
 - Motion: only state changes. The app respects the **Reduce motion** setting and skips the toast
   delay when it is on.
 
+## Put back my values
+
+Before a batch writes, the app records the current data for each registry value and service it
+touches in `backup.json` next to `settings.json`. **More > Put back my values** writes those values
+back, then empties the file. The first saved value wins, so the value from your first batch is kept
+until you put it back.
+
+The backup covers registry values, service start types and delayed start. It does not cover app
+removals, registry keys that a change deletes, folder access rules, DNS settings, scheduled tasks,
+the network reset or power plan values. Those have their own undo where Windows offers one, or the
+row says they are one-way.
+
 ## Safety
 
-- Every setting has Apply and a restore step. **Restore Windows defaults** puts the Windows default back, not your old custom value.
+- Every setting has Apply and a restore step. **Put back my values** returns your earlier registry
+  and service values. **Restore Windows defaults** sets the Windows default instead.
 - The Debloat removals are one-way: removed apps, Edge, OneDrive and Windows AI cannot be put back offline. The app asks first and says so in the row.
 - A restore point before a batch is on by default. If System Restore is off, the log says the point
   was skipped.
@@ -437,6 +466,9 @@ powershell -ExecutionPolicy Bypass -File PcOptimizer.ps1 -SmokeTest             
 powershell -ExecutionPolicy Bypass -File PcOptimizer.ps1 -NoElevate -SliderTest   # moves a game slider and checks the boxes
 powershell -ExecutionPolicy Bypass -File PcOptimizer.ps1 -NoElevate -SearchTest   # search narrows and empties correctly
 powershell -ExecutionPolicy Bypass -File PcOptimizer.ps1 -FeatureTest             # app catalog and NVIDIA read
+powershell -ExecutionPolicy Bypass -File PcOptimizer.ps1 -BackupTest              # saves and reloads a value and a service; writes nothing
+powershell -ExecutionPolicy Bypass -File PcOptimizer.ps1 -RestoreTest             # puts a value back in a throwaway HKCU key, then removes it
+powershell -ExecutionPolicy Bypass -File PcOptimizer.ps1 -ApplyTest               # applies, changes and puts back a test-only value; temp key only
 powershell -ExecutionPolicy Bypass -File PcOptimizer.ps1 -NoElevate -StartTab Games
 powershell -ExecutionPolicy Bypass -File PcOptimizer.ps1 -NoElevate -StartTab Apps
 powershell -ExecutionPolicy Bypass -File PcOptimizer.ps1 -NoElevate -StartTab Tuning
