@@ -1,10 +1,11 @@
 #requires -version 5.1
 <#
-    Jordans PC Optimizer
-    --------------------
+    Jordan's PC Optimizer
+    ----------------------
     A single-file Windows optimizer with a WinUI-style WPF interface.
-    Every change is a checkbox with a risk badge. Changes marked
-    EXPERIMENTAL can break things on some machines, so try them one at a time.
+    Pending changes have a checkbox and a risk tag; active changes show a
+    status label. Changes marked EXPERIMENTAL can break things on some
+    machines, so try them one at a time.
 
     Run:  Right-click "Start Jordans PC Optimizer.cmd" -> Run, or use the one line in README.md
     Test: powershell -File PcOptimizer.ps1 -SelfTest
@@ -97,6 +98,7 @@ $script:NetPropPattern = 'Interrupt Moderation|Energy-Efficient|Green Ethernet|L
 $script:PrefetchServices = @('SysMain', 'WSearch', 'WerSvc', 'XblAuthManager', 'MapsBroker')
 $script:Applied = @{}    # detected state, id -> bool
 $script:Filter = 'All'
+$script:StateFilter = 'All'
 $script:Busy = $false
 $script:LogBox = $null
 $script:Status = $null
@@ -996,7 +998,7 @@ $script:Tweaks = @(
 
     New-Tweak -Id 'restore-point' -Name 'Create a System Restore point' -Cat 'Maintenance' -OneShot -Risk 'Low' -Desc 'Saves the current Windows settings so you can roll back. Do this before you apply a big batch.' -Apply {
         Enable-ComputerRestore -Drive "$env:SystemDrive\" -ErrorAction Stop
-        Checkpoint-Computer -Description 'Jordans PC Optimizer' -RestorePointType 'MODIFY_SETTINGS' -ErrorAction Stop
+        Checkpoint-Computer -Description 'Jordan''s PC Optimizer' -RestorePointType 'MODIFY_SETTINGS' -ErrorAction Stop
     }
 
     # ---------------- more System options ----------------
@@ -2378,26 +2380,24 @@ $script:DnsServers = @(
 
 # ---------------------------------------------------------------- design system
 #
-# WinUI-style Fluent surface: a NavigationView pane, rounded content cards,
-# Segoe UI Variable, and one warm amber accent. Dark and light themes use the
+# WinUI-style Fluent surface: a NavigationView pane, flat content rows,
+# Segoe UI Variable, and one blue accent. Dark and light themes use the
 # same token names, so the rest of the app does not care which one is active.
 
 $script:Tokens = @{
     Panel = @{
-        bg0 = '#1C1A17'; bg1 = '#24211D'; bg2 = '#2C2823'; bg3 = '#35302A'
-        line = '#3A352E'; line2 = '#5C554A'
-        ink = '#F1EBE0'; ink2 = '#D0C8B9'; ink3 = '#A19889'
-        accent = '#E8AC4E'; accent2 = '#F4C268'; accentInk = '#1C1408'
-        danger = '#F09A8C'; ok = '#9BCB86'; warn = '#E2C06A'
-        tagbg = '#3B2E18'; tagink = '#F3CE8E'
+        bg0 = '#131518'; bg1 = '#1A1D21'; bg2 = '#23272C'; bg3 = '#2C3137'
+        line = '#2C3137'; line2 = '#464D55'
+        ink = '#ECEEF1'; ink2 = '#C3C8CE'; ink3 = '#9AA2AB'
+        accent = '#6EA8FF'; accent2 = '#8FBCFF'; accentInk = '#0B1524'
+        danger = '#F2A7A0'; ok = '#8CCB92'; warn = '#E3BC63'
     }
     Paper = @{
-        bg0 = '#F5F1EA'; bg1 = '#FFFFFF'; bg2 = '#F8F5EF'; bg3 = '#EDE8DF'
-        line = '#E3DDD2'; line2 = '#C9C1B4'
-        ink = '#1F1C18'; ink2 = '#403B34'; ink3 = '#6E675C'
-        accent = '#A85A00'; accent2 = '#C06A00'; accentInk = '#FFFFFF'
-        danger = '#C42B1C'; ok = '#0F7B0F'; warn = '#8A5A00'
-        tagbg = '#FBE7CC'; tagink = '#7A4300'
+        bg0 = '#F4F6F8'; bg1 = '#FFFFFF'; bg2 = '#F0F2F5'; bg3 = '#E6E9EE'
+        line = '#E0E4EA'; line2 = '#B9C0C9'
+        ink = '#17191C'; ink2 = '#3D434A'; ink3 = '#5F6873'
+        accent = '#1E5FCC'; accent2 = '#2E70DE'; accentInk = '#FFFFFF'
+        danger = '#B3261E'; ok = '#1B6E2E'; warn = '#7A5200'
     }
 }
 
@@ -2428,13 +2428,14 @@ $script:SavedTickIds = @(Get-Setting 'Checked' @())
 
 function Save-Settings {
     try {
-        $tickedIds = @($script:Active | Where-Object { -not $_.OneShot -and $script:State[$_.Id] } | ForEach-Object { $_.Id })
+        $tickedIds = @($script:Active | Where-Object { -not $_.OneShot -and $script:State[$_.Id] -and -not $script:Applied[$_.Id] } | ForEach-Object { $_.Id })
         foreach ($savedId in @($script:SavedTickIds)) {
             if ($savedId -like 'game|*' -and $tickedIds -notcontains $savedId) { $tickedIds += $savedId }
         }
         $data = [ordered]@{
             Theme = $script:Theme
             Tab = $script:Filter
+            View = $script:StateFilter
             ReduceMotion = [bool]$script:ReduceMotion
             RestorePoint = [bool]$window -and [bool]$window.FindName('RestoreChk') -and [bool]$window.FindName('RestoreChk').IsChecked
             Checked = $tickedIds
@@ -2473,7 +2474,7 @@ function Set-Theme {
     if ($Name -eq $script:Theme) { return }
     if (-not $window -or -not $window.IsLoaded) { $script:Theme = $Name; Save-Settings; return }
     $label = if ($Name -eq 'Panel') { 'dark' } else { 'light' }
-    $ok = Show-AppDialog -Title ("Switch to the {0} theme?" -f $label) -Body 'The app closes and opens again in a second so every colour is redrawn. Ticked changes and window position are kept.' -OkText 'Reopen now' -CancelText 'Keep this theme'
+    $ok = Show-AppDialog -Title ("Switch to the {0} theme?" -f $label) -Body 'The app closes and opens again in a second so every color is redrawn. Selected changes and window position are kept.' -OkText 'Reopen now' -CancelText 'Keep this theme'
     if ($ok) {
         $script:Theme = $Name
         Save-Settings
@@ -2561,8 +2562,8 @@ public class JordansWin {
 $script:Xaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        x:Name="Root" Title="Jordans PC Optimizer" Height="880" Width="1320"
-        MinHeight="680" MinWidth="1040" WindowStartupLocation="CenterScreen"
+        x:Name="Root" Title="Jordan's PC Optimizer" Height="880" Width="1320"
+        MinHeight="640" MinWidth="1000" WindowStartupLocation="CenterScreen"
         Background="{DynamicResource bg0}" Foreground="{DynamicResource ink}"
         FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="14" UseLayoutRounding="True"
         TextOptions.TextFormattingMode="Display">
@@ -2582,15 +2583,20 @@ $script:Xaml = @'
     <SolidColorBrush x:Key="danger" Color="#F09A8C"/>
     <SolidColorBrush x:Key="ok" Color="#9BCB86"/>
     <SolidColorBrush x:Key="warn" Color="#E2C06A"/>
-    <SolidColorBrush x:Key="tagbg" Color="#3B2E18"/>
-    <SolidColorBrush x:Key="tagink" Color="#F3CE8E"/>
 
     <Style x:Key="Card" TargetType="Border">
       <Setter Property="Background" Value="{DynamicResource bg1}"/>
       <Setter Property="BorderBrush" Value="{DynamicResource line}"/>
       <Setter Property="BorderThickness" Value="1"/>
-      <Setter Property="CornerRadius" Value="8"/>
+      <Setter Property="CornerRadius" Value="6"/>
       <Setter Property="Padding" Value="16,14"/>
+    </Style>
+
+    <Style x:Key="GroupLabel" TargetType="TextBlock">
+      <Setter Property="FontSize" Value="10.5"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Foreground" Value="{DynamicResource ink3}"/>
+      <Setter Property="Margin" Value="10,16,0,6"/>
     </Style>
 
     <Style x:Key="Flat" TargetType="Button">
@@ -2602,12 +2608,13 @@ $script:Xaml = @'
       <Setter Property="MinHeight" Value="32"/>
       <Setter Property="FontSize" Value="13"/>
       <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="HorizontalContentAlignment" Value="Center"/>
       <Setter Property="Cursor" Value="Hand"/>
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="Button">
             <Border x:Name="b" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="4" Padding="{TemplateBinding Padding}" SnapsToDevicePixels="True">
-              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="False"/>
+              <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center" RecognizesAccessKey="False"/>
             </Border>
             <ControlTemplate.Triggers>
               <Trigger Property="IsMouseOver" Value="True">
@@ -2627,6 +2634,28 @@ $script:Xaml = @'
           </ControlTemplate>
         </Setter.Value>
       </Setter>
+    </Style>
+
+    <Style x:Key="Chip" TargetType="Button" BasedOn="{StaticResource Flat}">
+      <Setter Property="Height" Value="28"/>
+      <Setter Property="MinHeight" Value="28"/>
+      <Setter Property="Padding" Value="11,2"/>
+      <Setter Property="FontSize" Value="12"/>
+      <Setter Property="FontWeight" Value="Normal"/>
+      <Setter Property="Margin" Value="0,0,6,0"/>
+      <Setter Property="Foreground" Value="{DynamicResource ink3}"/>
+      <Setter Property="BorderThickness" Value="0"/>
+    </Style>
+
+    <Style x:Key="MenuButton" TargetType="Button" BasedOn="{StaticResource Flat}">
+      <Setter Property="Height" Value="32"/>
+      <Setter Property="MinHeight" Value="32"/>
+      <Setter Property="Padding" Value="10,4"/>
+      <Setter Property="FontSize" Value="12.5"/>
+      <Setter Property="FontWeight" Value="Normal"/>
+      <Setter Property="Margin" Value="0,0,0,1"/>
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="HorizontalContentAlignment" Value="Left"/>
     </Style>
 
     <Style x:Key="Primary" TargetType="Button">
@@ -2671,8 +2700,8 @@ $script:Xaml = @'
       <Setter Property="BorderThickness" Value="0"/>
       <Setter Property="Padding" Value="0"/>
       <Setter Property="Margin" Value="0,1,0,1"/>
-      <Setter Property="Height" Value="40"/>
-      <Setter Property="FontSize" Value="13.5"/>
+      <Setter Property="Height" Value="32"/>
+      <Setter Property="FontSize" Value="13"/>
       <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
       <Setter Property="Cursor" Value="Hand"/>
       <Setter Property="Template">
@@ -2680,8 +2709,8 @@ $script:Xaml = @'
           <ControlTemplate TargetType="Button">
             <Border x:Name="b" Background="{TemplateBinding Background}" CornerRadius="4" SnapsToDevicePixels="True">
               <Grid>
-                <Rectangle x:Name="ind" Width="3" Height="18" RadiusX="1.5" RadiusY="1.5" Fill="{TemplateBinding BorderBrush}" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="4,0,0,0"/>
-                <ContentPresenter Margin="16,0,10,0" HorizontalAlignment="Stretch" VerticalAlignment="Center"/>
+                <Rectangle x:Name="ind" Width="2" Height="16" RadiusX="1" RadiusY="1" Fill="{TemplateBinding BorderBrush}" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="3,0,0,0"/>
+                <ContentPresenter Margin="12,0,8,0" HorizontalAlignment="Stretch" VerticalAlignment="Center"/>
               </Grid>
             </Border>
             <ControlTemplate.Triggers>
@@ -2704,7 +2733,7 @@ $script:Xaml = @'
       <Setter Property="BorderBrush" Value="{DynamicResource line}"/>
       <Setter Property="BorderThickness" Value="1"/>
       <Setter Property="Padding" Value="32,0,8,0"/>
-      <Setter Property="MinHeight" Value="36"/>
+      <Setter Property="MinHeight" Value="34"/>
       <Setter Property="FontSize" Value="13"/>
       <Setter Property="VerticalContentAlignment" Value="Center"/>
       <Setter Property="CaretBrush" Value="{DynamicResource accent}"/>
@@ -2857,29 +2886,6 @@ $script:Xaml = @'
       </Setter>
     </Style>
 
-    <Style x:Key="PaletteItem" TargetType="ListBoxItem">
-      <Setter Property="Foreground" Value="{DynamicResource ink}"/>
-      <Setter Property="Padding" Value="12,8"/>
-      <Setter Property="Template">
-        <Setter.Value>
-          <ControlTemplate TargetType="ListBoxItem">
-            <Border x:Name="b" Background="Transparent" BorderBrush="Transparent" BorderThickness="3,0,0,0" CornerRadius="4" Padding="{TemplateBinding Padding}">
-              <ContentPresenter/>
-            </Border>
-            <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True">
-                <Setter TargetName="b" Property="Background" Value="{DynamicResource bg2}"/>
-              </Trigger>
-              <Trigger Property="IsSelected" Value="True">
-                <Setter TargetName="b" Property="Background" Value="{DynamicResource bg2}"/>
-                <Setter TargetName="b" Property="BorderBrush" Value="{DynamicResource accent}"/>
-              </Trigger>
-            </ControlTemplate.Triggers>
-          </ControlTemplate>
-        </Setter.Value>
-      </Setter>
-    </Style>
-
     <Style TargetType="ToolTip">
       <Setter Property="Background" Value="{DynamicResource bg2}"/>
       <Setter Property="Foreground" Value="{DynamicResource ink}"/>
@@ -2947,169 +2953,94 @@ $script:Xaml = @'
         <ColumnDefinition Width="*"/>
       </Grid.ColumnDefinitions>
 
-      <Ellipse Grid.ColumnSpan="2" Width="640" Height="640" Fill="{DynamicResource accent}" Opacity="0.035" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-300,-180,0" IsHitTestVisible="False"/>
-      <Ellipse Grid.ColumnSpan="2" Width="520" Height="520" Fill="{DynamicResource accent}" Opacity="0.025" HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="-220,0,0,-260" IsHitTestVisible="False"/>
-
       <Border Grid.Column="0" Background="{DynamicResource bg1}" BorderBrush="{DynamicResource line}" BorderThickness="0,0,1,0">
-        <DockPanel Margin="12,16,12,12">
-          <StackPanel DockPanel.Dock="Top" Margin="8,0,8,14">
-            <StackPanel Orientation="Horizontal">
-              <Grid Width="36" Height="36" Margin="0,0,12,0">
-                <Border Background="{DynamicResource accent}" CornerRadius="9"/>
-                <TextBlock Text="J" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="21" FontWeight="Bold" Foreground="{DynamicResource accentInk}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-              </Grid>
-              <StackPanel VerticalAlignment="Center">
-                <TextBlock Text="Jordans" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="16" FontWeight="SemiBold" Foreground="{DynamicResource ink}"/>
-                <TextBlock Text="PC Optimizer" FontSize="12" Foreground="{DynamicResource ink3}"/>
-              </StackPanel>
-            </StackPanel>
-            <TextBlock x:Name="HeaderSub" FontSize="11.5" Foreground="{DynamicResource ink3}" Margin="48,7,0,0" TextTrimming="CharacterEllipsis"/>
-            <Border Background="{DynamicResource tagbg}" CornerRadius="10" Padding="8,2" HorizontalAlignment="Left" Margin="48,7,0,0">
-              <TextBlock Text="ONE FILE" FontSize="9.5" FontWeight="SemiBold" Foreground="{DynamicResource tagink}" FontFamily="Segoe UI Variable Text, Segoe UI"/>
-            </Border>
+        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+          <StackPanel x:Name="NavPanel" Margin="12,18,12,14">
+            <TextBlock Text="CHANGES" Style="{StaticResource GroupLabel}"/>
+            <Button x:Name="NavAll" Tag="All" Style="{StaticResource Nav}"/>
+            <Button x:Name="NavSystem" Tag="System" Style="{StaticResource Nav}"/>
+            <Button x:Name="NavPrivacy" Tag="Privacy" Style="{StaticResource Nav}"/>
+            <Button x:Name="NavDebloat" Tag="Debloat" Style="{StaticResource Nav}"/>
+            <Button x:Name="NavTuning" Tag="Tuning" Style="{StaticResource Nav}"/>
+            <Button x:Name="NavNetwork" Tag="Network" Style="{StaticResource Nav}"/>
+            <Button x:Name="NavVisual" Tag="Visual" Style="{StaticResource Nav}"/>
+            <Button x:Name="NavRegistry" Tag="Registry" Style="{StaticResource Nav}"/>
+            <Button x:Name="NavMaintenance" Tag="Maintenance" Style="{StaticResource Nav}"/>
+            <TextBlock Text="APPS AND GAMES" Style="{StaticResource GroupLabel}"/>
+            <Button x:Name="NavApps" Tag="Apps" Style="{StaticResource Nav}"/>
+            <Button x:Name="NavGames" Tag="Games" Style="{StaticResource Nav}"/>
+            <TextBlock Text="TOOLS" Style="{StaticResource GroupLabel}"/>
+            <Button x:Name="NavPing" Tag="Ping" Style="{StaticResource Nav}"/>
           </StackPanel>
-
-          <StackPanel DockPanel.Dock="Bottom" Margin="8,0,8,0">
-            <Border Height="1" Background="{DynamicResource line}" Margin="0,8,0,10"/>
-            <CheckBox x:Name="RestoreChk" Content="Restore point before a batch" IsChecked="True" Style="{StaticResource CheckRow}" FontSize="12" Margin="0,0,0,4" ToolTip="Windows saves a rollback point before the batch runs. It can take 10 seconds and may be skipped if System Restore is off."/>
-            <TextBlock Text="Undo puts Windows defaults back, not your old custom values." FontSize="11.5" Foreground="{DynamicResource ink3}" TextWrapping="Wrap" Margin="0,0,0,10"/>
-            <Border Height="1" Background="{DynamicResource line}" Margin="0,0,0,10"/>
-            <TextBlock Text="Theme" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource ink3}" Margin="0,0,0,6"/>
-            <Border Background="{DynamicResource bg0}" BorderBrush="{DynamicResource line}" BorderThickness="1" CornerRadius="6" Padding="2" HorizontalAlignment="Left">
-              <StackPanel Orientation="Horizontal">
-                <Button x:Name="ThemePanel" Content="Dark" Style="{StaticResource Flat}" Padding="11,3" FontSize="12" MinHeight="26" Margin="0,0,2,0" ToolTip="Panel: the dark WinUI-style theme"/>
-                <Button x:Name="ThemePaper" Content="Light" Style="{StaticResource Flat}" Padding="11,3" FontSize="12" MinHeight="26" ToolTip="Paper: the light WinUI-style theme"/>
-              </StackPanel>
-            </Border>
-            <Button x:Name="BtnKeys" Content="Command palette" Style="{StaticResource Flat}" Padding="10,5" FontSize="12" Margin="0,8,0,0" HorizontalContentAlignment="Left" ToolTip="Search every change and action. Shortcut: Ctrl+K"/>
-            <TextBlock x:Name="SideFoot" Text="" FontSize="11.5" Foreground="{DynamicResource ink3}" Margin="0,8,0,0"/>
-          </StackPanel>
-
-          <Grid>
-            <Grid.RowDefinitions>
-              <RowDefinition Height="Auto"/>
-              <RowDefinition Height="*"/>
-            </Grid.RowDefinitions>
-            <Grid Margin="0,0,0,10">
-              <TextBox x:Name="SearchBox" Style="{StaticResource Search}" Height="36" AutomationProperties.Name="Search changes" ToolTip="Filter changes by name or description. Ctrl+K opens the command palette."/>
-              <TextBlock Text="&#xE721;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" Foreground="{DynamicResource ink3}" Margin="12,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
-              <TextBlock x:Name="SearchHint" Text="Search settings" IsHitTestVisible="False" Margin="34,0" VerticalAlignment="Center" Foreground="{DynamicResource ink3}" FontSize="13"/>
-            </Grid>
-            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-              <StackPanel x:Name="NavPanel" Margin="0,0,4,0">
-                <TextBlock Text="NAVIGATE" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource ink3}" Margin="12,0,0,6"/>
-                <Button x:Name="NavAll" Tag="All" Style="{StaticResource Nav}"/>
-                <Button x:Name="NavSystem" Tag="System" Style="{StaticResource Nav}"/>
-                <Button x:Name="NavPrivacy" Tag="Privacy" Style="{StaticResource Nav}"/>
-                <Button x:Name="NavDebloat" Tag="Debloat" Style="{StaticResource Nav}"/>
-                <Button x:Name="NavApps" Tag="Apps" Style="{StaticResource Nav}"/>
-                <Button x:Name="NavTuning" Tag="Tuning" Style="{StaticResource Nav}"/>
-                <Button x:Name="NavNetwork" Tag="Network" Style="{StaticResource Nav}"/>
-                <Button x:Name="NavGames" Tag="Games" Style="{StaticResource Nav}"/>
-                <Button x:Name="NavPing" Tag="Ping" Style="{StaticResource Nav}"/>
-                <Button x:Name="NavVisual" Tag="Visual" Style="{StaticResource Nav}"/>
-                <Button x:Name="NavRegistry" Tag="Registry" Style="{StaticResource Nav}"/>
-                <Button x:Name="NavMaintenance" Tag="Maintenance" Style="{StaticResource Nav}"/>
-              </StackPanel>
-            </ScrollViewer>
-          </Grid>
-        </DockPanel>
+        </ScrollViewer>
       </Border>
 
       <Grid Grid.Column="1">
         <Grid.RowDefinitions>
           <RowDefinition Height="Auto"/>
           <RowDefinition Height="Auto"/>
+          <RowDefinition Height="Auto"/>
           <RowDefinition Height="*"/>
-          <RowDefinition Height="132"/>
+          <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
-        <Grid Grid.Row="0" Margin="28,24,28,0">
+        <StackPanel Grid.Row="0" Margin="28,22,28,0">
+          <TextBlock x:Name="PageTitle" Text="All changes" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="26" FontWeight="SemiBold" Foreground="{DynamicResource ink}" TextTrimming="CharacterEllipsis"/>
+          <TextBlock x:Name="PageSub" Text="Loading this PC..." FontSize="13" Foreground="{DynamicResource ink3}" Margin="0,3,0,0" TextWrapping="Wrap"/>
+        </StackPanel>
+
+        <Grid x:Name="SearchRow" Grid.Row="1" Margin="28,14,28,0">
           <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="340"/>
             <ColumnDefinition Width="*"/>
-            <ColumnDefinition Width="Auto"/>
-            <ColumnDefinition Width="Auto"/>
           </Grid.ColumnDefinitions>
-          <StackPanel Margin="0,0,18,0">
-            <TextBlock x:Name="PageTitle" Text="All changes" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="28" FontWeight="SemiBold" Foreground="{DynamicResource ink}" TextTrimming="CharacterEllipsis"/>
-            <TextBlock x:Name="PageSub" Text="Loading this PC..." FontSize="13.5" Foreground="{DynamicResource ink3}" Margin="0,4,0,0" TextWrapping="Wrap"/>
-          </StackPanel>
-          <Border x:Name="UsageCard" Grid.Column="1" Width="250" VerticalAlignment="Top" Margin="0,1,14,0" Background="{DynamicResource bg1}" BorderBrush="{DynamicResource line}" BorderThickness="1" CornerRadius="8" Padding="9,7" AutomationProperties.Name="Live CPU, GPU and RAM use">
-            <StackPanel>
-              <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
-                <StackPanel Orientation="Horizontal" Margin="0,0,9,0">
-                  <Ellipse Width="6" Height="6" Fill="{DynamicResource accent}" VerticalAlignment="Center" Margin="0,0,4,0"/>
-                  <TextBlock Text="CPU" FontSize="10.5" Foreground="{DynamicResource ink3}" VerticalAlignment="Center"/>
-                  <TextBlock x:Name="CpuNow" Text="--" FontFamily="Cascadia Mono, Consolas" FontSize="10.5" Foreground="{DynamicResource ink2}" VerticalAlignment="Center" Margin="4,0,0,0"/>
-                </StackPanel>
-                <StackPanel Orientation="Horizontal" Margin="0,0,9,0">
-                  <Ellipse Width="6" Height="6" Fill="{DynamicResource ok}" VerticalAlignment="Center" Margin="0,0,4,0"/>
-                  <TextBlock Text="GPU" FontSize="10.5" Foreground="{DynamicResource ink3}" VerticalAlignment="Center"/>
-                  <TextBlock x:Name="GpuNow" Text="--" FontFamily="Cascadia Mono, Consolas" FontSize="10.5" Foreground="{DynamicResource ink2}" VerticalAlignment="Center" Margin="4,0,0,0"/>
-                </StackPanel>
-                <StackPanel Orientation="Horizontal">
-                  <Ellipse Width="6" Height="6" Fill="{DynamicResource ink2}" VerticalAlignment="Center" Margin="0,0,4,0"/>
-                  <TextBlock Text="RAM" FontSize="10.5" Foreground="{DynamicResource ink3}" VerticalAlignment="Center"/>
-                  <TextBlock x:Name="RamNow" Text="--" FontFamily="Cascadia Mono, Consolas" FontSize="10.5" Foreground="{DynamicResource ink2}" VerticalAlignment="Center" Margin="4,0,0,0"/>
-                </StackPanel>
-              </StackPanel>
-              <Canvas x:Name="UsageCanvas" Width="232" Height="32" ClipToBounds="True" Background="Transparent">
-                <Line X1="0" Y1="8" X2="232" Y2="8" Stroke="{DynamicResource line}" StrokeThickness="1"/>
-                <Line X1="0" Y1="16" X2="232" Y2="16" Stroke="{DynamicResource line}" StrokeThickness="1" Opacity="0.55"/>
-                <Line X1="0" Y1="24" X2="232" Y2="24" Stroke="{DynamicResource line}" StrokeThickness="1" Opacity="0.3"/>
-                <Polyline x:Name="CpuLine" Stroke="{DynamicResource accent}" StrokeThickness="1.7" StrokeLineJoin="Round"/>
-                <Polyline x:Name="GpuLine" Stroke="{DynamicResource ok}" StrokeThickness="1.7" StrokeLineJoin="Round"/>
-                <Polyline x:Name="RamLine" Stroke="{DynamicResource ink2}" StrokeThickness="1.7" StrokeLineJoin="Round"/>
-              </Canvas>
-            </StackPanel>
-          </Border>
-          <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Top">
-            <Border Background="{DynamicResource bg1}" BorderBrush="{DynamicResource line}" BorderThickness="1" CornerRadius="12" Padding="10,5" Margin="0,0,8,0">
-              <StackPanel Orientation="Horizontal">
-                <Ellipse x:Name="AdminLed" Width="7" Height="7" Fill="{DynamicResource ok}" VerticalAlignment="Center" Margin="0,0,7,0"/>
-                <TextBlock x:Name="AdminText" Text="Administrator" FontSize="12" Foreground="{DynamicResource ink2}" VerticalAlignment="Center"/>
-              </StackPanel>
-            </Border>
-            <Border Background="{DynamicResource bg1}" BorderBrush="{DynamicResource line}" BorderThickness="1" CornerRadius="12" Padding="10,5" MaxWidth="260">
-              <TextBlock x:Name="HeaderInfo" FontSize="12" Foreground="{DynamicResource ink3}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-            </Border>
+          <Grid Width="340" HorizontalAlignment="Left">
+            <TextBox x:Name="SearchBox" Style="{StaticResource Search}" Height="34" AutomationProperties.Name="Search changes" ToolTip="Filter changes by name or description. Shortcut: Ctrl+K."/>
+            <TextBlock Text="&#xE721;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" Foreground="{DynamicResource ink3}" Margin="12,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
+            <TextBlock x:Name="SearchHint" Text="Search changes" IsHitTestVisible="False" Margin="34,0" VerticalAlignment="Center" Foreground="{DynamicResource ink3}" FontSize="13"/>
+            <TextBlock Text="Ctrl K" FontFamily="Cascadia Mono, Consolas" FontSize="10.5" Foreground="{DynamicResource ink3}" HorizontalAlignment="Right" Margin="0,0,10,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
+          </Grid>
+          <StackPanel x:Name="ChipBar" Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="16,0,0,0">
+            <Button x:Name="ChipAll" Content="All" Style="{StaticResource Chip}" ToolTip="Show every change"/>
+            <Button x:Name="ChipActive" Content="Active" Style="{StaticResource Chip}" ToolTip="Show the changes that are on now"/>
+            <Button x:Name="ChipTicked" Content="Selected" Style="{StaticResource Chip}" ToolTip="Show the changes you selected but did not apply"/>
+            <Button x:Name="ChipOff" Content="Off" Style="{StaticResource Chip}" ToolTip="Show the changes that are off and not selected"/>
           </StackPanel>
         </Grid>
 
-        <Grid x:Name="ActionBar" Grid.Row="1" Margin="28,16,28,14">
+        <Grid x:Name="ActionBar" Grid.Row="2" Margin="28,12,28,8">
           <Grid.ColumnDefinitions>
             <ColumnDefinition Width="*"/>
             <ColumnDefinition Width="Auto"/>
           </Grid.ColumnDefinitions>
-          <TextBlock Text="Pick the changes you need. Nothing runs until Apply." FontSize="12.5" Foreground="{DynamicResource ink3}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,0,16,0"/>
           <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right">
-            <Button x:Name="BtnScan" Content="Rescan" Style="{StaticResource Flat}" Margin="0,0,6,0" ToolTip="Re-reads which changes are active on this PC. Shortcut: F5"/>
-            <Button x:Name="BtnClear" Content="Clear ticks" Style="{StaticResource Flat}" Margin="0,0,6,0" IsEnabled="False" ToolTip="Unchecks every ticked change. Applied changes stay on until Undo."/>
-            <Button x:Name="BtnSafe" Content="Select safe" Style="{StaticResource Flat}" Margin="0,0,6,0" ToolTip="Ticks every change that is not marked experimental. Game options stay off."/>
-            <Button x:Name="BtnUndo" Content="Undo" Style="{StaticResource Flat}" Margin="0,0,8,0" ToolTip="Puts back the Windows defaults for changes marked APPLIED"/>
-            <Button x:Name="BtnApply" Content="Apply 0 changes" Style="{StaticResource Primary}" IsEnabled="False" ToolTip="Applies the ticked changes. Shortcut: Ctrl+Enter"/>
+            <Button x:Name="BtnClear" Content="Clear selection" Style="{StaticResource Flat}" Margin="0,0,6,0" IsEnabled="False" ToolTip="Clears every selection. Applied changes stay on until you restore the Windows defaults."/>
+            <Button x:Name="BtnSafe" Content="Select safe" Style="{StaticResource Flat}" Margin="0,0,6,0" ToolTip="Selects every change that is not marked experimental. Game options stay off."/>
+            <CheckBox x:Name="RestoreChk" Content="Restore point" IsChecked="True" Style="{StaticResource CheckRow}" FontSize="12.5" Margin="10,0,12,0" VerticalAlignment="Center" ToolTip="Windows saves a rollback point before the batch runs. It takes about 10 seconds and is skipped if System Protection is off or a point was made in the last 24 hours."/>
+            <Button x:Name="BtnMore" Content="More" Style="{StaticResource Flat}" Margin="0,0,8,0" ToolTip="Rescan, restore Windows defaults, theme, log and About"/>
+            <Button x:Name="BtnApply" Content="Apply 0 changes" Style="{StaticResource Primary}" IsEnabled="False" ToolTip="Applies the selected changes. Shortcut: Ctrl+Enter"/>
           </StackPanel>
         </Grid>
 
-        <Border Grid.Row="2" BorderBrush="{DynamicResource line}" BorderThickness="0,1,0,0" Padding="28,6,18,6">
+        <Border Grid.Row="3" BorderBrush="{DynamicResource line}" BorderThickness="0,1,0,0" Padding="28,10,18,8">
           <ScrollViewer x:Name="Scroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-            <StackPanel x:Name="ListPanel" MaxWidth="1000" HorizontalAlignment="Left"/>
+            <StackPanel x:Name="ListPanel" MaxWidth="1080" HorizontalAlignment="Left"/>
           </ScrollViewer>
         </Border>
 
-        <Border Grid.Row="3" Background="{DynamicResource bg1}" BorderBrush="{DynamicResource line}" BorderThickness="0,1,0,0" Padding="28,10,18,8">
+        <Border x:Name="LogDrawer" Grid.Row="4" Height="0" Visibility="Collapsed" Background="{DynamicResource bg1}" BorderBrush="{DynamicResource line}" BorderThickness="0,1,0,0" Padding="28,8,18,8">
           <Grid>
             <Grid.RowDefinitions>
               <RowDefinition Height="Auto"/>
               <RowDefinition Height="*"/>
             </Grid.RowDefinitions>
             <Grid Margin="0,0,0,4">
-              <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                <Ellipse Width="6" Height="6" Fill="{DynamicResource accent}" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                <TextBlock Text="Activity" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource ink2}" VerticalAlignment="Center"/>
-                <TextBlock Text="live log" FontSize="11.5" Foreground="{DynamicResource ink3}" VerticalAlignment="Center" Margin="8,0,0,0"/>
+              <TextBlock Text="Activity" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource ink2}" VerticalAlignment="Center"/>
+              <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button x:Name="BtnCopyLog" Content="Copy" Style="{StaticResource Flat}" Padding="8,2" FontSize="11.5" MinHeight="24" BorderThickness="0" Margin="0,0,4,0" ToolTip="Copy the whole activity log"/>
+                <Button x:Name="BtnOpenLog" Content="Open file" Style="{StaticResource Flat}" Padding="8,2" FontSize="11.5" MinHeight="24" BorderThickness="0" Margin="0,0,4,0" ToolTip="Open the text log in Notepad"/>
+                <Button x:Name="BtnCloseLog" Content="Close" Style="{StaticResource Flat}" Padding="8,2" FontSize="11.5" MinHeight="24" BorderThickness="0" ToolTip="Hide the activity log"/>
               </StackPanel>
-              <Button x:Name="BtnOpenLog" Content="Open log file" Style="{StaticResource Flat}" Padding="8,2" FontSize="11.5" MinHeight="24" HorizontalAlignment="Right" BorderThickness="0" ToolTip="Open the text log in Notepad"/>
             </Grid>
             <TextBox Grid.Row="1" x:Name="LogBox" AutomationProperties.Name="Activity log" Background="Transparent" BorderThickness="0" Foreground="{DynamicResource ink3}"
                      FontFamily="Cascadia Mono, Consolas" FontSize="11.5" IsReadOnly="True" TextWrapping="Wrap" IsTabStop="False"
@@ -3119,13 +3050,24 @@ $script:Xaml = @'
       </Grid>
     </Grid>
 
-    <Border Grid.Row="1" Background="{DynamicResource bg1}" BorderBrush="{DynamicResource line}" BorderThickness="0,1,0,0" Padding="28,0,20,0">
+    <Border Grid.Row="1" Background="{DynamicResource bg1}" BorderBrush="{DynamicResource line}" BorderThickness="0,1,0,0" Padding="28,0,14,0">
       <Grid>
-        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-          <TextBlock x:Name="StatusText" Text="Ready." FontSize="12.5" Foreground="{DynamicResource ink2}" VerticalAlignment="Center"/>
-          <ProgressBar x:Name="Bar" Style="{StaticResource Bar}" Width="120" Height="2" Minimum="0" Maximum="100" Value="0" VerticalAlignment="Center" Margin="12,0,0,0"/>
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*"/>
+          <ColumnDefinition Width="Auto"/>
+        </Grid.ColumnDefinitions>
+        <Grid VerticalAlignment="Center" Margin="0,0,16,0">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="Auto"/>
+          </Grid.ColumnDefinitions>
+          <TextBlock Grid.Column="0" x:Name="StatusText" Text="Ready." FontSize="12" Foreground="{DynamicResource ink2}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+          <ProgressBar Grid.Column="1" x:Name="Bar" Style="{StaticResource Bar}" Width="80" Height="3" Minimum="0" Maximum="100" Value="0" VerticalAlignment="Center" Margin="12,0,0,0" Background="Transparent"/>
+        </Grid>
+        <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="20,0,0,0">
+          <TextBlock x:Name="EnvText" Text="" FontSize="11.5" Foreground="{DynamicResource ink3}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="560"/>
+          <Button x:Name="BtnLog" Content="Activity" Style="{StaticResource Flat}" Padding="8,1" FontSize="11.5" MinHeight="24" Height="24" BorderThickness="0" Margin="16,0,0,0" ToolTip="Show or hide the activity log"/>
         </StackPanel>
-        <TextBlock Text="Local app. No installer." FontSize="11.5" Foreground="{DynamicResource ink3}" HorizontalAlignment="Right" VerticalAlignment="Center"/>
       </Grid>
     </Border>
 
@@ -3135,9 +3077,11 @@ $script:Xaml = @'
           <DropShadowEffect BlurRadius="32" ShadowDepth="8" Opacity="0.35" Color="#000000"/>
         </Border.Effect>
         <StackPanel>
-          <TextBlock Text="JORDANS PC OPTIMIZER" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource accent}" Margin="0,0,0,8"/>
+          <TextBlock Text="JORDAN'S PC OPTIMIZER" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource ink3}" Margin="0,0,0,8"/>
           <TextBlock x:Name="DialogTitle" Text="Confirm" FontFamily="Segoe UI Variable Display, Segoe UI" FontSize="20" FontWeight="SemiBold" Foreground="{DynamicResource ink}" TextWrapping="Wrap"/>
-          <TextBlock x:Name="DialogBody" Text="" FontSize="13.5" Foreground="{DynamicResource ink2}" TextWrapping="Wrap" Margin="0,8,0,0"/>
+          <ScrollViewer MaxHeight="250" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="0,8,0,0">
+            <TextBlock x:Name="DialogBody" Text="" FontSize="13.5" Foreground="{DynamicResource ink2}" TextWrapping="Wrap"/>
+          </ScrollViewer>
           <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,22,0,0">
             <Button x:Name="DialogCancel" Content="Cancel" Style="{StaticResource Flat}" Margin="0,0,8,0"/>
             <Button x:Name="DialogOk" Content="Continue" Style="{StaticResource Primary}"/>
@@ -3146,23 +3090,19 @@ $script:Xaml = @'
       </Border>
     </Grid>
 
-    <Grid x:Name="Palette" Grid.RowSpan="2" Background="#99000000" Visibility="Collapsed">
-      <Border Width="640" MaxHeight="480" VerticalAlignment="Top" HorizontalAlignment="Center" Margin="0,96,0,0" Background="{DynamicResource bg1}" BorderBrush="{DynamicResource line}" BorderThickness="1" CornerRadius="8">
-        <Border.Effect>
-          <DropShadowEffect BlurRadius="32" ShadowDepth="8" Opacity="0.35" Color="#000000"/>
-        </Border.Effect>
-        <StackPanel>
-          <Grid Margin="14,12,14,8">
-            <TextBox x:Name="PaletteInput" Style="{StaticResource Search}" FontSize="15" BorderThickness="0" Background="Transparent" Height="38" AutomationProperties.Name="Command palette search"/>
-            <TextBlock Text="&#xE721;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="16" Foreground="{DynamicResource ink3}" Margin="12,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
-            <TextBlock x:Name="PaletteHint" Text="Type a change or an action" IsHitTestVisible="False" Margin="36,0" VerticalAlignment="Center" Foreground="{DynamicResource ink3}" FontSize="15"/>
-          </Grid>
-          <Border Height="1" Background="{DynamicResource line}"/>
-          <ListBox x:Name="PaletteList" Background="Transparent" BorderThickness="0" MaxHeight="340" Margin="6,6,6,4" ItemContainerStyle="{StaticResource PaletteItem}"/>
-          <TextBlock Text="Up and Down move    Enter runs    Esc closes" FontSize="11.5" Foreground="{DynamicResource ink3}" Margin="16,0,16,12"/>
-        </StackPanel>
-      </Border>
-    </Grid>
+    <Border x:Name="MoreMenu" Grid.RowSpan="2" Width="244" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,210,28,0" Visibility="Collapsed" Background="{DynamicResource bg1}" BorderBrush="{DynamicResource line2}" BorderThickness="1" CornerRadius="6" Padding="6">
+      <Border.Effect>
+        <DropShadowEffect BlurRadius="18" ShadowDepth="4" Opacity="0.3" Color="#000000"/>
+      </Border.Effect>
+      <StackPanel>
+        <Button x:Name="BtnScan" Content="Rescan this PC (F5)" Style="{StaticResource MenuButton}"/>
+        <Button x:Name="BtnUndo" Content="Restore Windows defaults" Style="{StaticResource MenuButton}" ToolTip="Puts the Windows defaults back for the changes marked Active"/>
+        <Button x:Name="BtnThemeToggle" Content="Switch to light theme" Style="{StaticResource MenuButton}"/>
+        <Border Height="1" Background="{DynamicResource line}" Margin="6,5,6,5"/>
+        <Button x:Name="BtnOpenLogMenu" Content="Open log file" Style="{StaticResource MenuButton}"/>
+        <Button x:Name="BtnAbout" Content="About" Style="{StaticResource MenuButton}"/>
+      </StackPanel>
+    </Border>
 
     <Border x:Name="ToastBar" Grid.RowSpan="2" VerticalAlignment="Bottom" HorizontalAlignment="Right" Margin="0,0,20,52" Background="{DynamicResource bg2}" BorderBrush="{DynamicResource line}" BorderThickness="1" CornerRadius="8" Padding="14,10" Visibility="Collapsed">
       <Border.Effect>
@@ -3213,7 +3153,7 @@ function Invoke-SelfTest {
     Write-Host ('Game options: {0}' -f $script:GameOptions.Count)
     try {
         $w = [Windows.Markup.XamlReader]::Parse($script:Xaml)
-        foreach ($n in 'ListPanel', 'LogBox', 'StatusText', 'Bar', 'BtnApply', 'BtnUndo', 'BtnSafe', 'BtnClear', 'BtnScan', 'PageTitle', 'PageSub', 'HeaderSub', 'HeaderInfo', 'NavPing', 'NavGames', 'NavVisual', 'NavRegistry', 'NavDebloat', 'NavApps', 'NavTuning', 'ActionBar', 'UsageCanvas', 'CpuNow', 'GpuNow', 'RamNow', 'CpuLine', 'GpuLine', 'RamLine', 'SearchBox', 'SearchHint', 'RestoreChk', 'ThemePanel', 'ThemePaper', 'BtnKeys', 'PaletteInput', 'PaletteHint', 'PaletteList', 'ToastBar', 'DialogOk', 'DialogCancel', 'AdminText', 'SideFoot') {
+        foreach ($n in 'ListPanel', 'LogBox', 'StatusText', 'Bar', 'BtnApply', 'BtnUndo', 'BtnSafe', 'BtnClear', 'BtnScan', 'BtnMore', 'BtnAbout', 'BtnThemeToggle', 'BtnOpenLog', 'BtnOpenLogMenu', 'BtnCopyLog', 'BtnCloseLog', 'BtnLog', 'PageTitle', 'PageSub', 'EnvText', 'SearchRow', 'SearchBox', 'SearchHint', 'ChipBar', 'ChipAll', 'ChipActive', 'ChipTicked', 'ChipOff', 'NavAll', 'NavPing', 'NavGames', 'NavVisual', 'NavRegistry', 'NavMaintenance', 'NavDebloat', 'NavApps', 'NavTuning', 'ActionBar', 'RestoreChk', 'LogDrawer', 'MoreMenu', 'ToastBar', 'DialogOk', 'DialogCancel') {
             if (-not $w.FindName($n)) { Write-Host "FAIL: XAML element '$n' not found" -ForegroundColor Red; $fail++ }
         }
         $w.Close()
@@ -3335,7 +3275,7 @@ if (-not $SmokeTest -and -not $SliderTest -and -not $SearchTest -and -not $Featu
                     $evt.Dispose()
                 } catch { }
                 Start-Sleep -Milliseconds 500
-                $open = Get-Process -Name powershell -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -eq 'Jordans PC Optimizer' } | Select-Object -First 1
+                $open = Get-Process -Name powershell -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -eq "Jordan's PC Optimizer" } | Select-Object -First 1
                 if ($open -and ([Jordans.Focus]::GetForegroundWindow() -ne $open.MainWindowHandle)) {
                     [void][Jordans.Focus]::ShowWindowAsync($open.MainWindowHandle, 9)
                     [Jordans.Focus]::SwitchToThisWindow($open.MainWindowHandle, $true)
@@ -3366,9 +3306,9 @@ if (-not $isAdmin -and -not $SmokeTest -and -not $FeatureTest -and -not $NoEleva
         exit 0
     } catch {
         if ($script:TempRunFile -and -not $script:KeepTempFile) { Remove-Item -LiteralPath $script:TempRunFile -Force -ErrorAction SilentlyContinue }
-        $message = 'Jordans PC Optimizer needs administrator rights, and the elevation prompt was refused.'
-        if (-not $runFile) { $message = 'Jordans PC Optimizer needs administrator rights. Run the command again in a terminal opened as administrator.' }
-        [System.Windows.MessageBox]::Show($message, 'Jordans PC Optimizer') | Out-Null
+        $message = "Jordan's PC Optimizer needs administrator rights, and the elevation prompt was refused."
+        if (-not $runFile) { $message = "Jordan's PC Optimizer needs administrator rights. Run the command again in a terminal opened as administrator." }
+        [System.Windows.MessageBox]::Show($message, "Jordan's PC Optimizer") | Out-Null
         $global:LASTEXITCODE = 1
         if ($script:InMemory) { return }
         exit 1
@@ -3396,11 +3336,9 @@ public class JordansDpi {
 
 $window = [Windows.Markup.XamlReader]::Parse($script:Xaml)
 $script:IsAdmin = $isAdmin
-$script:CardIndex = @{}
 $script:ModalOpen = $false
 $script:DialogFrame = $null
 $script:DialogAnswer = $null
-$script:RecentItems = @()
 
 $script:ListPanel = $window.FindName('ListPanel')
 $script:Scroll = $window.FindName('Scroll')
@@ -3421,61 +3359,44 @@ foreach ($k in $script:Tokens['Panel'].Keys) { $script:Br[$k] = $window.FindReso
 $window.FontFamily = New-Object System.Windows.Media.FontFamily $script:FBody
 $window.Icon = New-AppIcon
 $window.Add_SourceInitialized({ Set-DarkTitleBar })
+$window.Add_Loaded({ Set-DarkTitleBar })
+$window.Add_ContentRendered({ Set-DarkTitleBar })
 
 function Set-NavContent {
     $counts = @{ All = $script:Tweaks.Count }
     foreach ($t in $script:Tweaks) {
         if ($counts.ContainsKey($t.Cat)) { $counts[$t.Cat]++ } else { $counts[$t.Cat] = 1 }
     }
-    $counts['Games'] = @($script:Games).Count
-    $counts['Apps'] = $script:AppCatalog.Count
-    $glyphs = @{
-        All = [string][char]0xE71D; System = [string][char]0xE770; Privacy = [string][char]0xE72E
-        Debloat = [string][char]0xE74D; Apps = [string][char]0xE719; Network = [string][char]0xE968
-        Games = [string][char]0xE7FC; Ping = [string][char]0xE9D9; Visual = [string][char]0xE790
-        Registry = [string][char]0xE8A5; Maintenance = [string][char]0xE90F; Tuning = [string][char]0xE945
-    }
-    foreach ($tag in 'All', 'System', 'Privacy', 'Debloat', 'Apps', 'Network', 'Games', 'Ping', 'Visual', 'Registry', 'Maintenance', 'Tuning') {
+    foreach ($tag in 'All', 'System', 'Privacy', 'Debloat', 'Tuning', 'Network', 'Visual', 'Registry', 'Maintenance', 'Apps', 'Games', 'Ping') {
         $b = $window.FindName('Nav' + $tag)
         if (-not $b) { continue }
         $g = New-Object System.Windows.Controls.Grid
-        foreach ($w in 28, '*', 'Auto') {
+        foreach ($w in '*', 'Auto') {
             $cd = New-Object System.Windows.Controls.ColumnDefinition
             if ($w -eq '*') { $cd.Width = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star) }
-            elseif ($w -eq 'Auto') { $cd.Width = [System.Windows.GridLength]::Auto }
-            else { $cd.Width = [System.Windows.GridLength]::new([double]$w) }
+            else { $cd.Width = [System.Windows.GridLength]::Auto }
             [void]$g.ColumnDefinitions.Add($cd)
         }
-        $icon = New-Object System.Windows.Controls.TextBlock
-        $icon.Text = if ($glyphs.ContainsKey($tag)) { $glyphs[$tag] } else { [string][char]0xE71D }
-        $icon.FontFamily = New-Object System.Windows.Media.FontFamily 'Segoe Fluent Icons, Segoe MDL2 Assets'
-        $icon.FontSize = 16
-        $icon.Width = 28
-        $icon.Opacity = 0.9
-        $icon.VerticalAlignment = 'Center'
-        [System.Windows.Controls.Grid]::SetColumn($icon, 0)
-        [void]$g.Children.Add($icon)
-
         $lab = New-Object System.Windows.Controls.TextBlock
         $lab.Text = if ($tag -eq 'All') { 'All changes' } elseif ($tag -eq 'Ping') { 'Ping lab' } else { $tag }
-        $lab.FontSize = 13.5
+        $lab.FontSize = 13
         $lab.VerticalAlignment = 'Center'
-        [System.Windows.Controls.Grid]::SetColumn($lab, 1)
+        [System.Windows.Controls.Grid]::SetColumn($lab, 0)
         [void]$g.Children.Add($lab)
         if ($counts.ContainsKey($tag) -and $counts[$tag]) {
             $cnt = New-Object System.Windows.Controls.TextBlock
             $cnt.Text = "$($counts[$tag])"
             $cnt.FontFamily = New-Object System.Windows.Media.FontFamily $script:FMono
             $cnt.FontSize = 11
-            $cnt.Opacity = 0.5
+            $cnt.Foreground = Br 'ink3'
             $cnt.HorizontalAlignment = 'Right'
             $cnt.VerticalAlignment = 'Center'
-            [System.Windows.Controls.Grid]::SetColumn($cnt, 2)
+            [System.Windows.Controls.Grid]::SetColumn($cnt, 1)
             [void]$g.Children.Add($cnt)
         }
         $b.Content = $g
         $autoName = $lab.Text
-        if ($counts.ContainsKey($tag) -and $counts[$tag]) { $autoName = "$autoName, $($counts[$tag]) entries" }
+        if ($counts.ContainsKey($tag) -and $counts[$tag]) { $autoName = "$autoName, $($counts[$tag]) changes" }
         [System.Windows.Automation.AutomationProperties]::SetName($b, $autoName)
     }
 }
@@ -3488,16 +3409,15 @@ function Update-PageHeader {
     $n = 0
     if ($script:Filter -eq 'Games') { $n = @($script:Games).Count }
     elseif ($script:Filter -eq 'Apps') { $n = $script:AppCatalog.Count }
-    elseif ($script:Filter -eq 'Tuning') { $n = 0 }
-    elseif ($script:Filter -eq 'Ping') { $n = 0 }
     elseif ($script:Filter -eq 'All') { $n = $script:Tweaks.Count }
+    elseif ($script:Filter -in 'Tuning', 'Ping') { $n = 0 }
     else { $n = @($script:Tweaks | Where-Object { $_.Cat -eq $script:Filter }).Count }
     if ($script:Filter -eq 'Apps') {
         $script:SearchHint.Text = 'Search apps'
-        $script:SearchBox.ToolTip = 'Filter apps by name, group or package ID.'
+        $script:SearchBox.ToolTip = 'Filter apps by name, group or package ID. Shortcut: Ctrl+K.'
     } else {
-        $script:SearchHint.Text = 'Search settings'
-        $script:SearchBox.ToolTip = 'Filter changes by name or description. Ctrl+K opens the command palette.'
+        $script:SearchHint.Text = 'Search changes'
+        $script:SearchBox.ToolTip = 'Filter changes by name or description. Shortcut: Ctrl+K.'
     }
     $sub = ''
     if ($script:Filter -eq 'Apps') {
@@ -3506,7 +3426,7 @@ function Update-PageHeader {
             $word = if ($m -eq 1) { 'app' } else { 'apps' }
             $sub = ('{0} {1} for "{2}".' -f $m, $word, $script:Search)
         } else {
-            $sub = "$n apps in nine groups. Winget installs only what you tick."
+            $sub = "$n apps in nine groups. Winget installs only what you select."
         }
     } elseif ($script:Filter -eq 'Tuning') {
         $sub = 'NVIDIA GPU power and clocks. Everything resets when the app closes.'
@@ -3520,58 +3440,55 @@ function Update-PageHeader {
         $sub = if ($n -eq 1) { '1 installed game. One page per game.' } else { "$n installed games. One page per game." }
     } elseif ($script:Filter -eq 'Ping') {
         $sub = 'Latency, DNS and path tests for this PC.'
+    } elseif ($script:Filter -eq 'All') {
+        $sub = "$n changes. Select what you need, then Apply."
     } else {
-        $word = if ($n -eq 1) { 'change' } else { 'changes' }
-        $sub = if ($script:Filter -eq 'All') { "$n $word. Tick only what you need, then press Apply." } else { "$n $word in this group." }
+        $sub = "$n changes in this group."
+    }
+    $chipsOn = $script:Filter -in 'All', 'System', 'Privacy', 'Debloat', 'Network', 'Visual', 'Registry', 'Maintenance', 'Ping'
+    $chip = $window.FindName('ChipBar')
+    if ($chip) {
+        $chip.Visibility = if ($chipsOn) { 'Visible' } else { 'Collapsed' }
+    }
+    if ($chipsOn) {
+        $view = switch ($script:StateFilter) {
+            'Active' { 'active changes' }
+            'Selected' { 'selected changes' }
+            'Off' { 'changes that are off' }
+            default { '' }
+        }
+        if ($view) { $sub = "Showing only $view." }
     }
     $ps = $window.FindName('PageSub')
     if ($ps) { $ps.Text = $sub }
 }
 
 function Update-Chrome {
-    $adminText = $window.FindName('AdminText')
-    $led = $window.FindName('AdminLed')
-    if ($adminText -and $led) {
-        if ($script:IsAdmin) {
-            $adminText.Text = 'Administrator'
-            $led.Fill = Br 'ok'
-        } else {
-            $adminText.Text = 'Not elevated'
-            $led.Fill = Br 'danger'
-        }
+    $envText = $window.FindName('EnvText')
+    if ($envText) {
+        $role = if ($script:IsAdmin) { 'Administrator' } else { 'Standard user - admin rights needed to apply' }
+        $envText.Text = ('{0}, {1}, {2} GB RAM' -f $role, $script:OsCaption, $script:RamGb)
     }
-    $side = $window.FindName('SideFoot')
-    if ($side) { $side.Text = '{0} changes   |   {1} games' -f $script:Tweaks.Count, @($script:Games).Count }
-    foreach ($pair in @(@('Panel', 'ThemePanel'), @('Paper', 'ThemePaper'))) {
-        $b = $window.FindName($pair[1])
-        if (-not $b) { continue }
-        if ($script:Theme -eq $pair[0]) {
-            $b.Background = Br 'bg2'
-            $b.BorderBrush = Br 'accent'
-            $b.Foreground = Br 'accent'
-        } else {
-            $b.Background = [System.Windows.Media.Brushes]::Transparent
-            $b.BorderBrush = Br 'line'
-            $b.Foreground = Br 'ink3'
-        }
+    $themeButton = $window.FindName('BtnThemeToggle')
+    if ($themeButton) {
+        $themeButton.Content = if ($script:Theme -eq 'Panel') { 'Switch to light theme' } else { 'Switch to dark theme' }
     }
+    if (Get-Command 'Update-ChipStyles' -ErrorAction SilentlyContinue) { Update-ChipStyles }
     Set-NavContent
     Update-PageHeader
 }
 
-Write-Log ('Jordans PC Optimizer started as {0} on {1}.' -f $env:USERNAME, $env:COMPUTERNAME)
+Write-Log ('Jordan''s PC Optimizer started as {0} on {1}.' -f $env:USERNAME, $env:COMPUTERNAME)
 
-$os = try { (Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).Caption } catch { 'Windows' }
-$ram = try { [math]::Round((Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).TotalPhysicalMemory / 1GB, 1) } catch { 0 }
-$window.FindName('HeaderSub').Text = "$env:COMPUTERNAME    |    $ram GB RAM"
-$window.FindName('HeaderInfo').Text = $os
+$script:OsCaption = try { (Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).Caption } catch { 'Windows' }
+$script:RamGb = try { [math]::Round((Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).TotalPhysicalMemory / 1GB, 1) } catch { 0 }
 $window.FindName('DialogOk').Add_Click({ if ($script:DialogFrame) { $script:DialogAnswer = $true; $script:DialogFrame.Continue = $false } })
 $window.FindName('DialogCancel').Add_Click({ if ($script:DialogFrame) { $script:DialogAnswer = $false; $script:DialogFrame.Continue = $false } })
 
 # Restore the window where it was last time, but only on a screen that exists now.
 $savedW = [int](Get-Setting 'Width' 0); $savedH = [int](Get-Setting 'Height' 0)
 $savedL = Get-Setting 'Left' $null; $savedT = Get-Setting 'Top' $null
-if ($savedW -ge 1040 -and $savedH -ge 680) { $window.Width = $savedW; $window.Height = $savedH }
+if ($savedW -ge 1000 -and $savedH -ge 640) { $window.Width = $savedW; $window.Height = $savedH }
 if ($null -ne $savedL -and $null -ne $savedT) {
     $vl = [System.Windows.SystemParameters]::VirtualScreenLeft
     $vt = [System.Windows.SystemParameters]::VirtualScreenTop
@@ -3591,6 +3508,8 @@ if (-not [System.Windows.SystemParameters]::ClientAreaAnimation) { $script:Reduc
 foreach ($savedId in $script:SavedTickIds) {
     if (@($script:Tweaks | Where-Object { $_.Id -eq $savedId }).Count -gt 0) { $script:State[$savedId] = $true }
 }
+$savedView = Get-Setting 'View' 'All'
+if ($savedView -in 'All', 'Active', 'Selected', 'Off') { $script:StateFilter = [string]$savedView }
 $restoreChk = $window.FindName('RestoreChk')
 if ($restoreChk) { $restoreChk.IsChecked = [bool](Get-Setting 'RestorePoint' $true) }
 Update-Chrome
@@ -3598,20 +3517,15 @@ Update-Chrome
 # ---------------------------------------------------------------- ui pieces
 
 function New-Tag {
-    param([string]$Text, [string]$InkKey = 'tagink', [string]$BackKey = 'tagbg')
-    $b = New-Object System.Windows.Controls.Border
-    $b.Background = Br $BackKey
-    $b.CornerRadius = [System.Windows.CornerRadius]::new(4)
-    $b.Padding = [System.Windows.Thickness]::new(6, 2, 6, 3)
-    $b.Margin = [System.Windows.Thickness]::new(0, 0, 7, 2)
-    $b.VerticalAlignment = 'Center'
+    param([string]$Text, [string]$InkKey = 'ink3')
     $tb = New-Object System.Windows.Controls.TextBlock
     $tb.Text = $Text
     $tb.FontSize = 10.5
     $tb.FontWeight = 'SemiBold'
     $tb.Foreground = Br $InkKey
-    $b.Child = $tb
-    return $b
+    $tb.VerticalAlignment = 'Center'
+    $tb.Margin = [System.Windows.Thickness]::new(0, 0, 10, 0)
+    return $tb
 }
 
 function Update-SelectionCounter {
@@ -3624,10 +3538,51 @@ function Update-SelectionCounter {
     }
 }
 
+function Update-ChipStyles {
+    foreach ($pair in @(@('All', 'ChipAll'), @('Active', 'ChipActive'), @('Selected', 'ChipTicked'), @('Off', 'ChipOff'))) {
+        $b = $window.FindName($pair[1])
+        if (-not $b) { continue }
+        if ($script:StateFilter -eq $pair[0]) {
+            $b.Background = Br 'bg2'
+            $b.Foreground = Br 'ink'
+            $b.FontWeight = 'SemiBold'
+            [System.Windows.Automation.AutomationProperties]::SetHelpText($b, 'Selected filter')
+        } else {
+            $b.Background = [System.Windows.Media.Brushes]::Transparent
+            $b.Foreground = Br 'ink3'
+            $b.FontWeight = 'Normal'
+            [System.Windows.Automation.AutomationProperties]::SetHelpText($b, 'Not selected')
+        }
+    }
+}
+
+function Set-StateFilter {
+    param([string]$Name)
+    if ($Name -notin 'All', 'Active', 'Selected', 'Off') { $Name = 'All' }
+    $script:StateFilter = $Name
+    Update-ChipStyles
+    Show-List
+    $window.Dispatcher.BeginInvoke([Action]{ $script:Scroll.ScrollToTop() }, [System.Windows.Threading.DispatcherPriority]::Background) | Out-Null
+    Save-Settings
+}
+
+function Clear-ListFilters {
+    $script:StateFilter = 'All'
+    $script:Search = ''
+    if ($script:SearchBox) {
+        $script:SuppressSearch = $true
+        $script:SearchBox.Text = ''
+        $script:SuppressSearch = $false
+        $script:SearchHint.Visibility = 'Visible'
+    }
+    Update-ChipStyles
+    Show-List
+}
+
 function New-RuleHeader {
     param([string]$Text, [int]$Count = -1)
     $g = New-Object System.Windows.Controls.Grid
-    $g.Margin = [System.Windows.Thickness]::new(0, 22, 0, 10)
+    $g.Margin = [System.Windows.Thickness]::new(0, 18, 0, 6)
     foreach ($w in 'Auto', 'Auto', '*') {
         $cd = New-Object System.Windows.Controls.ColumnDefinition
         if ($w -eq '*') { $cd.Width = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star) } else { $cd.Width = [System.Windows.GridLength]::Auto }
@@ -3637,7 +3592,7 @@ function New-RuleHeader {
     $lab = New-Object System.Windows.Controls.TextBlock
     $lab.Text = $Text
     $lab.FontFamily = New-Object System.Windows.Media.FontFamily $script:FDisplay
-    $lab.FontSize = 20
+    $lab.FontSize = 17
     $lab.FontWeight = 'SemiBold'
     $lab.Foreground = Br 'ink'
     $lab.VerticalAlignment = 'Center'
@@ -3646,22 +3601,15 @@ function New-RuleHeader {
 
     $lineColumn = 1
     if ($Count -ge 0) {
-        $pill = New-Object System.Windows.Controls.Border
-        $pill.Background = Br 'bg2'
-        $pill.BorderBrush = Br 'line'
-        $pill.BorderThickness = [System.Windows.Thickness]::new(1)
-        $pill.CornerRadius = [System.Windows.CornerRadius]::new(10)
-        $pill.Padding = [System.Windows.Thickness]::new(9, 2, 9, 3)
-        $pill.Margin = [System.Windows.Thickness]::new(10, 0, 0, 0)
-        $pill.VerticalAlignment = 'Center'
         $cnt = New-Object System.Windows.Controls.TextBlock
         $cnt.Text = "$Count"
         $cnt.FontFamily = New-Object System.Windows.Media.FontFamily $script:FMono
-        $cnt.FontSize = 11
+        $cnt.FontSize = 11.5
         $cnt.Foreground = Br 'ink3'
-        $pill.Child = $cnt
-        [System.Windows.Controls.Grid]::SetColumn($pill, 1)
-        [void]$g.Children.Add($pill)
+        $cnt.VerticalAlignment = 'Center'
+        $cnt.Margin = [System.Windows.Thickness]::new(10, 0, 0, 0)
+        [System.Windows.Controls.Grid]::SetColumn($cnt, 1)
+        [void]$g.Children.Add($cnt)
         $lineColumn = 2
     }
 
@@ -3677,6 +3625,7 @@ function New-RuleHeader {
 
 function Show-AppDialog {
     param([string]$Title, [string]$Body, [string]$OkText = 'Continue', [string]$CancelText = 'Cancel', [switch]$Info)
+    Hide-MoreMenu
     $window.FindName('DialogTitle').Text = $Title
     $window.FindName('DialogBody').Text = $Body
     $ok = $window.FindName('DialogOk')
@@ -3714,20 +3663,24 @@ function Show-Toast {
     $script:ToastTimer.Start()
 }
 
-function Flash-Card {
-    param($Card)
-    if (-not $Card) { return }
-    $old = $Card.Background
-    $Card.Background = Br 'bg2'
-    $cardRef = $Card
-    $timer = New-Object System.Windows.Threading.DispatcherTimer
-    $timer.Interval = [TimeSpan]::FromMilliseconds(950)
-    $timer.Add_Tick({
-        param($s, $e)
-        $s.Stop()
-        $cardRef.Background = $old
-    }.GetNewClosure())
-    $timer.Start()
+function Open-LogDrawer {
+    $d = $window.FindName('LogDrawer')
+    if (-not $d) { return }
+    $d.Visibility = 'Visible'
+    $d.Height = 150
+}
+
+function Close-LogDrawer {
+    $d = $window.FindName('LogDrawer')
+    if (-not $d) { return }
+    $d.Visibility = 'Collapsed'
+    $d.Height = 0
+}
+
+function Toggle-LogDrawer {
+    $d = $window.FindName('LogDrawer')
+    if (-not $d) { return }
+    if ($d.Visibility -eq 'Visible') { Close-LogDrawer } else { Open-LogDrawer }
 }
 
 function Get-SvcStart {
@@ -3834,7 +3787,7 @@ function Get-DebloatApps {
 
 function Update-DebloatSelection {
     $n = @($script:DebloatChecks | Where-Object { $_.IsChecked }).Count
-    if ($script:DebloatCount) { $script:DebloatCount.Text = if ($n) { "$n ticked" } else { 'Nothing ticked' } }
+    if ($script:DebloatCount) { $script:DebloatCount.Text = if ($n) { "$n selected" } else { 'Nothing selected' } }
     if ($script:DebloatRemove) {
         $script:DebloatRemove.Content = if ($n -eq 1) { 'Remove 1 app' } else { "Remove $n apps" }
         $script:DebloatRemove.IsEnabled = ($n -gt 0) -and (-not $script:Busy)
@@ -3956,7 +3909,7 @@ function New-DebloatAppsPanel {
     [void]$row.Children.Add($remove)
 
     $safe = New-Object System.Windows.Controls.Button
-    $safe.Content = 'Tick safe apps'
+    $safe.Content = 'Select safe apps'
     $safe.Style = $window.FindResource('Flat')
     $safe.Padding = [System.Windows.Thickness]::new(10, 5, 10, 5)
     $safe.FontSize = 12.5
@@ -3968,7 +3921,7 @@ function New-DebloatAppsPanel {
     [void]$row.Children.Add($safe)
 
     $clear = New-Object System.Windows.Controls.Button
-    $clear.Content = 'Clear ticks'
+    $clear.Content = 'Clear selection'
     $clear.Style = $window.FindResource('Flat')
     $clear.Padding = [System.Windows.Thickness]::new(10, 5, 10, 5)
     $clear.FontSize = 12.5
@@ -3980,7 +3933,7 @@ function New-DebloatAppsPanel {
     [void]$row.Children.Add($clear)
 
     $count = New-Object System.Windows.Controls.TextBlock
-    $count.Text = 'Nothing ticked'
+    $count.Text = 'Nothing selected'
     $count.FontFamily = New-Object System.Windows.Media.FontFamily $script:FMono
     $count.FontSize = 11
     $count.Foreground = Br 'ink3'
@@ -4009,64 +3962,55 @@ function New-Card {
     param($t)
 
     $applied = $false
-    if ($t.Detect) {
-        $sw = [System.Diagnostics.Stopwatch]::StartNew()
-        $applied = Get-AppliedState $t
-        if ($sw.ElapsedMilliseconds -ge 50) { Write-Log ("Slow detect {0}: {1} ms" -f $t.Id, $sw.ElapsedMilliseconds) 'warn' }
-    }
+    if ($t.Detect) { $applied = Get-AppliedState $t }
     $script:Applied[$t.Id] = $applied
 
     $card = New-Object System.Windows.Controls.Border
-    $card.Background = Br 'bg1'
+    $card.Background = [System.Windows.Media.Brushes]::Transparent
     $card.BorderBrush = Br 'line'
-    $card.BorderThickness = [System.Windows.Thickness]::new(1)
-    $card.CornerRadius = [System.Windows.CornerRadius]::new(8)
-    $card.Padding = [System.Windows.Thickness]::new(16, 14, 16, 14)
-    $card.Margin = [System.Windows.Thickness]::new(0, 0, 0, 8)
-    $card.Add_MouseEnter({ param($s, $e) if (-not $script:Busy) { $s.Background = Br 'bg2' } })
-    $card.Add_MouseLeave({ param($s, $e) $s.Background = Br 'bg1' })
-    $script:CardIndex[$t.Id] = $card
+    $card.BorderThickness = [System.Windows.Thickness]::new(0, 0, 0, 1)
+    $card.Padding = [System.Windows.Thickness]::new(0, 9, 0, 9)
+    $card.Margin = [System.Windows.Thickness]::new(0)
+    $card.Add_MouseEnter({ param($s, $e) if (-not $script:Busy) { $s.Background = Br 'bg1' } })
+    $card.Add_MouseLeave({ param($s, $e) $s.Background = [System.Windows.Media.Brushes]::Transparent })
 
     $grid = New-Object System.Windows.Controls.Grid
-    foreach ($w in 3, 30, '*') {
+    foreach ($w in 26, '*', 'Auto') {
         $cd = New-Object System.Windows.Controls.ColumnDefinition
         if ($w -eq '*') { $cd.Width = [System.Windows.GridLength]::new(1, [System.Windows.GridUnitType]::Star) }
+        elseif ($w -eq 'Auto') { $cd.Width = [System.Windows.GridLength]::Auto }
         else { $cd.Width = [System.Windows.GridLength]::new([double]$w) }
         [void]$grid.ColumnDefinitions.Add($cd)
     }
 
-    $mark = New-Object System.Windows.Controls.Border
-    $mark.Width = 3
-    $mark.Height = 20
-    $mark.CornerRadius = [System.Windows.CornerRadius]::new(1.5)
-    $mark.Background = Br 'accent'
-    $mark.Opacity = 0.9
-    $mark.VerticalAlignment = 'Top'
-    $mark.Margin = [System.Windows.Thickness]::new(0, 3, 0, 0)
-    $mark.Visibility = if ($applied) { 'Visible' } else { 'Collapsed' }
-    [System.Windows.Controls.Grid]::SetColumn($mark, 0)
-    [void]$grid.Children.Add($mark)
-
     $body = New-Object System.Windows.Controls.StackPanel
-    [System.Windows.Controls.Grid]::SetColumn($body, 2)
-
+    [System.Windows.Controls.Grid]::SetColumn($body, 1)
     $head = New-Object System.Windows.Controls.WrapPanel
     $title = New-Object System.Windows.Controls.TextBlock
     $title.Text = $t.Name
-    $title.FontSize = 14
+    $title.FontSize = 13.5
     $title.FontWeight = 'SemiBold'
     $title.Foreground = Br 'ink'
-    $title.Margin = [System.Windows.Thickness]::new(0, 0, 9, 2)
+    $title.Margin = [System.Windows.Thickness]::new(0, 0, 9, 0)
+    $title.VerticalAlignment = 'Center'
     [void]$head.Children.Add($title)
 
-    if ($t.Exp) { $head.Children.Add((New-Tag 'Experimental' 'warn' 'bg3')) }
-    if ($t.Risk -eq 'Medium') { $head.Children.Add((New-Tag 'Medium risk' 'warn' 'bg3')) }
-    if ($t.Risk -eq 'High') { $head.Children.Add((New-Tag 'High risk' 'danger' 'bg3')) }
-    if ($t.OneShot) { $head.Children.Add((New-Tag 'Action' 'ink3' 'bg3')) }
-    if ($applied) {
-        $tag = New-Tag 'Active' 'accentInk' 'accent'
-        $tag.ToolTip = 'This change is on now. Undo returns the Windows default.'
-        $head.Children.Add($tag)
+    if ($t.Exp) { [void]$head.Children.Add((New-Tag 'Experimental' 'warn')) }
+    if ($t.Risk -eq 'Medium') { [void]$head.Children.Add((New-Tag 'Medium risk' 'warn')) }
+    if ($t.Risk -eq 'High') { [void]$head.Children.Add((New-Tag 'High risk' 'danger')) }
+    if ($t.OneShot) { [void]$head.Children.Add((New-Tag 'Action' 'ink3')) }
+
+    if ($t.Note) {
+        $warn = New-Object System.Windows.Controls.TextBlock
+        $warn.Text = [string][char]0xE7BA
+        $warn.FontFamily = New-Object System.Windows.Media.FontFamily 'Segoe Fluent Icons, Segoe MDL2 Assets'
+        $warn.FontSize = 12
+        $warn.Foreground = Br 'warn'
+        $warn.VerticalAlignment = 'Center'
+        $warn.Margin = [System.Windows.Thickness]::new(0, 0, 10, 0)
+        $warn.ToolTip = $t.Note
+        [System.Windows.Automation.AutomationProperties]::SetName($warn, 'Caution')
+        [void]$head.Children.Add($warn)
     }
     [void]$body.Children.Add($head)
 
@@ -4074,29 +4018,33 @@ function New-Card {
     $desc.Text = $t.Desc
     $desc.FontSize = 12.5
     $desc.Foreground = Br 'ink3'
-    $desc.TextWrapping = 'Wrap'
-    $desc.Margin = [System.Windows.Thickness]::new(0, 4, 0, 0)
+    $desc.TextTrimming = 'CharacterEllipsis'
+    $desc.TextWrapping = 'NoWrap'
+    $desc.Margin = [System.Windows.Thickness]::new(0, 2, 0, 0)
+    $desc.ToolTip = $t.Desc
     [void]$body.Children.Add($desc)
 
-    if ($t.Note) {
-        $note = New-Object System.Windows.Controls.TextBlock
-        $note.Text = 'Note: ' + $t.Note
-        $note.FontSize = 12.5
-        $note.Foreground = Br 'warn'
-        $note.TextWrapping = 'Wrap'
-        $note.Margin = [System.Windows.Thickness]::new(0, 4, 0, 0)
-        [void]$body.Children.Add($note)
-    }
+    $status = New-Object System.Windows.Controls.TextBlock
+    $status.FontSize = 11.5
+    $status.FontWeight = 'SemiBold'
+    $status.VerticalAlignment = 'Center'
+    $status.Margin = [System.Windows.Thickness]::new(12, 0, 2, 0)
+    [System.Windows.Controls.Grid]::SetColumn($status, 2)
 
-    if ($t.OneShot) {
+    if ($applied) {
+        $status.Text = 'Active'
+        $status.Foreground = Br 'ok'
+        $status.ToolTip = if ($t.Note) { $t.Note } else { 'This change is on now. Restore Windows defaults puts the default back.' }
+        [void]$grid.Children.Add($status)
+    } elseif ($t.OneShot) {
         $runBtn = New-Object System.Windows.Controls.Button
         $runBtn.Content = 'Run now'
         $runBtn.Style = $window.FindResource('Flat')
-        $runBtn.HorizontalAlignment = 'Left'
-        $runBtn.Padding = [System.Windows.Thickness]::new(12, 5, 12, 5)
-        $runBtn.FontSize = 12.5
-        $runBtn.Margin = [System.Windows.Thickness]::new(0, 9, 0, 0)
+        $runBtn.HorizontalAlignment = 'Right'
+        $runBtn.Padding = [System.Windows.Thickness]::new(10, 4, 10, 4)
+        $runBtn.FontSize = 12
         $runBtn.Tag = $t
+        [System.Windows.Controls.Grid]::SetColumn($runBtn, 2)
         $runBtn.Add_Click({
             param($s, $e)
             $tweak = $s.Tag
@@ -4117,16 +4065,19 @@ function New-Card {
             $script:Status.Text = 'Ready.'
             $script:Busy = $false
         })
-        [void]$body.Children.Add($runBtn)
+        [void]$grid.Children.Add($runBtn)
     } else {
         $cb = New-Object System.Windows.Controls.CheckBox
         $cb.Style = $window.FindResource('TweakCheck')
         $cb.Tag = $t
         [System.Windows.Automation.AutomationProperties]::SetName($cb, $t.Name)
+        if ($t.Note) {
+            $cb.ToolTip = $t.Note
+            [System.Windows.Automation.AutomationProperties]::SetHelpText($cb, $t.Note)
+        }
         $cb.VerticalAlignment = 'Top'
         $cb.Margin = [System.Windows.Thickness]::new(0, 1, 0, 0)
-        if ($applied) { $cb.IsChecked = $true; $cb.IsEnabled = $false }
-        elseif ($script:State[$t.Id]) { $cb.IsChecked = $true }
+        if ($script:State[$t.Id]) { $cb.IsChecked = $true }
         $cb.Add_Checked({
             param($s, $e)
             $script:State[$s.Tag.Id] = $true
@@ -4137,11 +4088,11 @@ function New-Card {
             $script:State[$s.Tag.Id] = $false
             Update-SelectionCounter
         })
-        [System.Windows.Controls.Grid]::SetColumn($cb, 1)
+        [System.Windows.Controls.Grid]::SetColumn($cb, 0)
         [void]$grid.Children.Add($cb)
     }
 
-    [System.Windows.Controls.Grid]::SetColumn($body, 2)
+    [System.Windows.Controls.Grid]::SetColumn($body, 1)
     [void]$grid.Children.Add($body)
     $card.Child = $grid
     return $card
@@ -4493,7 +4444,6 @@ $script:ListQueue = $null
 $script:ListTimer = $null
 $script:ListBuilding = $false
 $script:ListBuildGames = $false
-$script:ListStart = $null
 $script:GameInitPending = $false
 
 function Begin-ListBuild {
@@ -4501,7 +4451,6 @@ function Begin-ListBuild {
     $script:ListBuilding = $false
     $script:ListQueue = New-Object System.Collections.ArrayList
     $script:ListPanel.Children.Clear()
-    $script:CardIndex = @{}
 }
 
 function Queue-ListEntry {
@@ -4517,10 +4466,29 @@ function Prepare-ListState {
     }
 }
 
+function Test-ListFilter {
+    param($t)
+    switch ($script:StateFilter) {
+        'Active' { return [bool]$script:Applied[$t.Id] }
+        'Selected' { return ([bool]$script:State[$t.Id]) -and (-not $script:Applied[$t.Id]) }
+        'Off' { return (-not $script:Applied[$t.Id]) -and (-not $script:State[$t.Id]) }
+        default { return $true }
+    }
+}
+
 function Get-ReadyStatusText {
-    if ($script:Filter -eq 'Apps') { return 'Ready. Tick apps, then press Install selected.' }
-    if ($script:Filter -eq 'Tuning') { return 'Ready. GPU settings reset when the app closes.' }
-    return 'Scan done. Tick the changes you want, then press Apply.'
+    return 'Ready.'
+}
+
+function Get-CountText {
+    param([int]$Count, [string]$Word)
+    if ($Count -eq 1) { return "1 $Word" }
+    return "$Count ${Word}s"
+}
+
+function Get-ChangeText {
+    param([int]$Count)
+    return Get-CountText $Count 'change'
 }
 
 function Complete-ListBuild {
@@ -4528,13 +4496,6 @@ function Complete-ListBuild {
     $script:ListBuilding = $false
     if ($script:ListTimer) { $script:ListTimer.Stop() }
     Update-SelectionCounter
-    if ($script:ListStart) {
-        $ms = $script:ListStart.ElapsedMilliseconds
-        if ($ms -gt 250) {
-            if ($script:ListBuildGames) { Write-Log ("Games built in {0} ms" -f $ms) }
-            else { Write-Log ("List built in {0} ms" -f $ms) }
-        }
-    }
     $window.Dispatcher.BeginInvoke([Action]{ $script:Scroll.ScrollToTop() }, [System.Windows.Threading.DispatcherPriority]::ContextIdle) | Out-Null
     if (-not $script:Busy -and $script:Status -and $script:Status.Text -eq 'Reading this PC...') {
         $script:Status.Text = Get-ReadyStatusText
@@ -4580,7 +4541,6 @@ function Invoke-ListChunk {
 function Start-ListBuild {
     param([switch]$Games)
     $script:ListBuildGames = [bool]$Games
-    $script:ListStart = [System.Diagnostics.Stopwatch]::StartNew()
     $script:ListBuilding = $true
     if (-not $script:ListTimer) {
         $script:ListTimer = New-Object System.Windows.Threading.DispatcherTimer
@@ -4603,8 +4563,41 @@ function Start-ListBuild {
     $script:ListTimer.Start()
 }
 
+function New-EmptyView {
+    param([string]$Title, [string]$Text)
+    $card = New-Object System.Windows.Controls.Border
+    $card.Style = $window.FindResource('Card')
+    $card.Padding = [System.Windows.Thickness]::new(22, 20, 22, 20)
+    $card.Margin = [System.Windows.Thickness]::new(0, 10, 0, 0)
+    $sp = New-Object System.Windows.Controls.StackPanel
+    $t1 = New-Object System.Windows.Controls.TextBlock
+    $t1.Text = $Title
+    $t1.FontFamily = New-Object System.Windows.Media.FontFamily $script:FDisplay
+    $t1.FontSize = 16
+    $t1.FontWeight = 'SemiBold'
+    $t1.Foreground = Br 'ink'
+    [void]$sp.Children.Add($t1)
+    $t2 = New-Object System.Windows.Controls.TextBlock
+    $t2.Text = $Text
+    $t2.FontSize = 13
+    $t2.Foreground = Br 'ink3'
+    $t2.TextWrapping = 'Wrap'
+    $t2.Margin = [System.Windows.Thickness]::new(0, 6, 0, 0)
+    [void]$sp.Children.Add($t2)
+    $btn = New-Object System.Windows.Controls.Button
+    $btn.Content = 'Show all changes'
+    $btn.Style = $window.FindResource('Flat')
+    $btn.HorizontalAlignment = 'Left'
+    $btn.Margin = [System.Windows.Thickness]::new(0, 14, 0, 0)
+    $btn.Add_Click({ Clear-ListFilters })
+    [void]$sp.Children.Add($btn)
+    $card.Child = $sp
+    return $card
+}
+
 function Show-List {
     Update-PageHeader
+    Update-ChipStyles
     Show-List-Core
 }
 
@@ -4613,9 +4606,15 @@ function Show-List-Core {
     if ($actions) {
         $actions.Visibility = if ($script:Filter -eq 'Apps' -or $script:Filter -eq 'Tuning') { 'Collapsed' } else { 'Visible' }
     }
+    $searchRow = $window.FindName('SearchRow')
+    if ($searchRow) {
+        $searchRow.Visibility = if ($script:Filter -in 'Games', 'Tuning') { 'Collapsed' } else { 'Visible' }
+    }
     if ($script:Filter -eq 'Apps') {
-        if ($script:Status) { $script:Status.Text = Get-ReadyStatusText }
+        if ($script:Status) { $script:Status.Text = 'Building the app list...' }
+        DoEvents
         Show-Apps
+        if ($script:Status) { $script:Status.Text = Get-ReadyStatusText }
         return
     }
     if ($script:Filter -eq 'Tuning') {
@@ -4629,63 +4628,29 @@ function Show-List-Core {
     if ($script:Search) {
         $needle = $script:Search.ToLower()
         $pool = if ($script:Filter -eq 'All') { $script:Tweaks } else { @($script:Tweaks | Where-Object { $_.Cat -eq $script:Filter }) }
-        $hits = @($pool | Where-Object { $_.Name.ToLower().Contains($needle) -or $_.Desc.ToLower().Contains($needle) })
+        $candidates = @($pool | Where-Object { $_.Name.ToLower().Contains($needle) -or $_.Desc.ToLower().Contains($needle) })
+        Prepare-ListState $candidates
+        $hits = @($candidates | Where-Object { Test-ListFilter $_ })
         if ($hits.Count -eq 0) {
-            $empty = New-Object System.Windows.Controls.Border
-            $empty.Style = $window.FindResource('Card')
-            $empty.Padding = [System.Windows.Thickness]::new(22, 20, 22, 20)
-            $empty.Margin = [System.Windows.Thickness]::new(0, 10, 0, 0)
-            $es = New-Object System.Windows.Controls.StackPanel
-            $e1 = New-Object System.Windows.Controls.TextBlock
-            $e1.Text = ('Nothing matches "{0}".' -f $script:Search)
-            $e1.FontFamily = New-Object System.Windows.Media.FontFamily $script:FDisplay
-            $e1.FontSize = 16
-            $e1.FontWeight = 'SemiBold'
-            $e1.Foreground = Br 'ink'
-            $e2 = New-Object System.Windows.Controls.TextBlock
-            $e2.Text = 'Try a shorter word, a setting name such as "telemetry", or clear the search to see all ' + $script:Tweaks.Count + ' changes.'
-            $e2.FontSize = 13
-            $e2.Foreground = Br 'ink3'
-            $e2.TextWrapping = 'Wrap'
-            $e2.Margin = [System.Windows.Thickness]::new(0, 6, 0, 0)
-            $e3 = New-Object System.Windows.Controls.Button
-            $e3.Content = 'Clear search'
-            $e3.Style = $window.FindResource('Flat')
-            $e3.HorizontalAlignment = 'Left'
-            $e3.Margin = [System.Windows.Thickness]::new(0, 14, 0, 0)
-            $e3.Add_Click({ $script:SearchBox.Text = ''; $script:Status.Text = 'Search cleared.' })
-            [void]$es.Children.Add($e1)
-            [void]$es.Children.Add($e2)
-            [void]$es.Children.Add($e3)
-            $empty.Child = $es
-            [void]$script:ListPanel.Children.Add($empty)
+            $hint = if ($script:StateFilter -ne 'All') {
+                'The ' + $script:StateFilter.ToLower() + ' filter hides every match. Show all changes to see them.'
+            } else {
+                'Try a shorter word, a setting name such as "telemetry", or clear the search to see all ' + $script:Tweaks.Count + ' changes.'
+            }
+            [void]$script:ListPanel.Children.Add((New-EmptyView ('Nothing matches "{0}".' -f $script:Search) $hint))
             Update-SelectionCounter
             return
         }
-        if ($script:Filter -eq 'Ping') { Queue-ListEntry -Kind 'ping' }
-        Prepare-ListState $hits
         Queue-ListEntry -Kind 'header' -Value ('Matches for "{0}"' -f $script:Search) -Count $hits.Count
         foreach ($t in $hits) { Queue-ListEntry -Kind 'card' -Value $t }
         Start-ListBuild
         return
     }
 
-    if ($script:Filter -eq 'All') {
-        $intro = New-Object System.Windows.Controls.TextBlock
-        $intro.Text = 'Every Windows change this app can make, grouped by what it touches. The Games tab holds one page per installed game.'
-        $intro.FontSize = 13
-        $intro.Foreground = Br 'ink3'
-        $intro.TextWrapping = 'Wrap'
-        $intro.Margin = [System.Windows.Thickness]::new(0, 4, 0, 2)
-        [void]$script:ListPanel.Children.Add($intro)
-    }
     $cats = if ($script:Filter -eq 'All') { @('System', 'Privacy', 'Debloat', 'Network', 'Ping', 'Visual', 'Registry', 'Maintenance') } else { @($script:Filter) }
 
     foreach ($cat in $cats) {
-        if ($cat -eq 'Ping') {
-            Queue-ListEntry -Kind 'ping'
-            continue
-        }
+        if ($cat -eq 'Ping' -and ($script:StateFilter -eq 'All' -or $script:Filter -eq 'Ping')) { Queue-ListEntry -Kind 'ping' }
 
         $items = @($script:Tweaks | Where-Object { $_.Cat -eq $cat })
         if ($items.Count -eq 0) { continue }
@@ -4700,19 +4665,26 @@ function Show-List-Core {
         }
 
         Prepare-ListState $items
+        $items = @($items | Where-Object { Test-ListFilter $_ })
+        if ($items.Count -eq 0) { continue }
         if ($script:Filter -eq 'All' -or $script:Search) { Queue-ListEntry -Kind 'header' -Value $cat -Count $items.Count }
-        if ($cat -eq 'Debloat') { Queue-ListEntry -Kind 'debloat-apps' }
+        elseif ($cat -eq 'Ping') { Queue-ListEntry -Kind 'header' -Value 'Ping changes' -Count $items.Count }
+        if ($cat -eq 'Debloat' -and $script:StateFilter -eq 'All') { Queue-ListEntry -Kind 'debloat-apps' }
         $lastGroup = ''
         foreach ($t in $items) {
             if ($t.Group -and $t.Group -ne $lastGroup) { Queue-ListEntry -Kind 'group' -Value $t.Group; $lastGroup = $t.Group }
             Queue-ListEntry -Kind 'card' -Value $t
         }
     }
+    if ($script:ListQueue.Count -eq 0) {
+        [void]$script:ListPanel.Children.Add((New-EmptyView 'No changes in this view.' ('The ' + $script:StateFilter.ToLower() + ' filter hides every change here. Show all changes to see them.')))
+    }
     Start-ListBuild
 }
 
 function Set-Nav {
     param([string]$Tag)
+    Hide-MoreMenu
     $script:Filter = $Tag
     if ($Tag -eq 'Games' -and -not $script:GamesReady) {
         if ($script:Status) { $script:Status.Text = 'Looking for installed games...' }
@@ -4748,22 +4720,33 @@ function Invoke-Apply {
         return
     }
     $items = @($script:Active | Where-Object { -not $_.OneShot -and $script:State[$_.Id] -and -not $script:Applied[$_.Id] })
-    if ($items.Count -eq 0) { Write-Log 'Nothing new is selected.'; return }
+    if ($items.Count -eq 0) {
+        Write-Log 'Nothing new is selected.'
+        Show-Toast 'Select a change first.' 'warn'
+        return
+    }
 
     $title = if ($items.Count -eq 1) { 'Apply 1 change?' } else { "Apply $($items.Count) changes?" }
     $okText = if ($items.Count -eq 1) { 'Apply 1' } else { "Apply $($items.Count)" }
-    $ok = Show-AppDialog -Title $title -Body 'The ticked changes are applied now. A few of them restart a service or need a restart. Undo puts the Windows defaults back.' -OkText $okText
+    $list = ($items | ForEach-Object { '  - ' + $_.Name }) -join "`r`n"
+    $lead = if ($items.Count -eq 1) { 'This change applies now:' } else { 'These changes apply now:' }
+    $body = "$lead`r`n`r`n$list`r`n`r`nThe Activity log shows each result. Some changes need a restart or sign-out to take effect. Restore Windows defaults puts the Windows defaults back."
+    $ok = Show-AppDialog -Title $title -Body $body -OkText $okText
     if (-not $ok) { return }
 
     $script:Busy = $true
     $script:BtnApply.IsEnabled = $false
+    Open-LogDrawer
 
-    if ($window.FindName('RestoreChk').IsChecked) {
+    $wantedRestore = [bool]$window.FindName('RestoreChk').IsChecked
+    $script:RestoreMade = $false
+    if ($wantedRestore) {
         $script:Status.Text = 'Making a restore point...'
         DoEvents
         try {
             Enable-ComputerRestore -Drive "$env:SystemDrive\" -ErrorAction Stop
-            Checkpoint-Computer -Description 'Jordans before a batch' -RestorePointType 'MODIFY_SETTINGS' -ErrorAction Stop
+            Checkpoint-Computer -Description 'Jordan''s PC Optimizer before a batch' -RestorePointType 'MODIFY_SETTINGS' -ErrorAction Stop
+            $script:RestoreMade = $true
             Write-Log 'Restore point created.'
         } catch {
             Write-Log ('Restore point skipped: ' + $_.Exception.Message) 'warn'
@@ -4787,44 +4770,57 @@ function Invoke-Apply {
     }
     $script:Bar.Value = 0
     $fail = @($items | Where-Object { $script:State[$_.Id] }).Count
-    $script:Status.Text = if ($fail -eq 0) { "Applied $($items.Count) change(s)." } else { "Applied $($items.Count - $fail) of $($items.Count) change(s). $fail did not finish. See the log." }
+    $restoreNote = ''
+    if ($wantedRestore) {
+        $restoreNote = if ($script:RestoreMade) { ' Restore point made.' } else { ' No restore point was made.' }
+    }
+    $script:Status.Text = if ($fail -eq 0) { "Applied $(Get-ChangeText $items.Count).$restoreNote" } else { "Applied $($items.Count - $fail) of $(Get-ChangeText $items.Count). $(Get-ChangeText $fail) did not finish.$restoreNote See Activity." }
     $script:Busy = $false
     Reset-DetectCache
     Show-List
-    if ($fail -eq 0) { Show-Toast ("Applied {0} change(s)." -f $items.Count) }
-    else { Show-Toast ("$fail change(s) did not finish. See the log.") 'warn' }
+    Save-Settings
+    if ($fail -eq 0) { Show-Toast ("Applied {0}.{1}" -f (Get-ChangeText $items.Count), $restoreNote) }
+    else { Show-Toast ("{0} did not finish. See Activity." -f (Get-ChangeText $fail)) 'warn' }
 }
 
 function Invoke-Undo {
     if ($script:Busy) { return }
     $items = @($script:Active | Where-Object { -not $_.OneShot -and $script:Applied[$_.Id] -and $_.Undo })
-    if ($items.Count -eq 0) { Write-Log 'No applied change can be undone right now.'; return }
+    if ($items.Count -eq 0) {
+        Write-Log 'No active change can be restored right now.'
+        Show-Toast 'There is no active change to restore.' 'warn'
+        return
+    }
 
-    $ok = Show-AppDialog -Title ("Undo {0} change(s)?" -f $items.Count) -Body 'This puts the Windows defaults back for the changes marked Active. Values you set before this app are not restored.' -OkText ("Undo {0}" -f $items.Count) -CancelText 'Keep them'
+    $ok = Show-AppDialog -Title ("Restore Windows defaults for {0}?" -f (Get-ChangeText $items.Count)) -Body 'This puts the Windows defaults back for the changes marked Active. Values you set before this app are not restored.' -OkText 'Restore defaults' -CancelText 'Keep changes'
     if (-not $ok) { return }
 
     $script:Busy = $true
-    $script:BtnUndo.IsEnabled = $false
+    Open-LogDrawer
     $i = 0
+    $fail = 0
     foreach ($t in $items) {
         $i++
         $script:Bar.Value = [math]::Round(100 * $i / $items.Count)
-        $script:Status.Text = "Undoing $i of $($items.Count): $($t.Name)"
+        $script:Status.Text = "Restoring $i of $($items.Count): $($t.Name)"
         DoEvents
-        Write-Log "UNDO   $($t.Name)"
+        Write-Log "RESTORE  $($t.Name)"
         try {
             & $t.Undo $t 2>&1 | ForEach-Object { Write-Log "  $_" }
             Write-Log "OK     $($t.Name) restored"
         } catch {
-            Write-Log "ERROR  undo $($t.Name): $($_.Exception.Message)" 'error'
+            $fail++
+            Write-Log "ERROR  restore $($t.Name): $($_.Exception.Message)" 'error'
         }
     }
     $script:Bar.Value = 0
-    $script:Status.Text = 'Undo finished.'
+    $script:Status.Text = if ($fail -eq 0) { 'Windows defaults restored.' } else { "Restored the defaults for $($items.Count - $fail) of $(Get-ChangeText $items.Count). $(Get-ChangeText $fail) did not finish. See Activity." }
     $script:Busy = $false
     Reset-DetectCache
     Show-List
-    Show-Toast ("Undid {0} change(s)." -f $items.Count)
+    Save-Settings
+    if ($fail -eq 0) { Show-Toast ("Restored the Windows defaults for {0}." -f (Get-ChangeText $items.Count)) }
+    else { Show-Toast ("{0} did not finish. See Activity." -f (Get-ChangeText $fail)) 'warn' }
 }
 
 # ---------------------------------------------------------------- ping + dns
@@ -5245,7 +5241,6 @@ function Initialize-Games {
     Build-GameTweaks
     Restore-SavedGameTicks
     $script:GamesReady = $true
-    Write-Log ("Counts: base {0}, game {1}, active {2}, options per game {3}" -f $script:Tweaks.Count, $script:GameTweaks.Count, $script:Active.Count, $script:GameOptions.Count)
 }
 
 function Get-GameCandidates {
@@ -5550,7 +5545,7 @@ function New-GameCard {
     $slider.IsSnapToTickEnabled = $true
     $slider.VerticalAlignment = 'Center'
     $slider.Tag = $g.Id
-    $slider.ToolTip = '0 keeps Windows as it is. Each step ticks the options above its level.'
+    $slider.ToolTip = '0 keeps Windows as it is. Each step selects the options above its level.'
     [void]$srow.Children.Add($slider)
 
     $sval = New-Object System.Windows.Controls.TextBlock
@@ -5566,7 +5561,7 @@ function New-GameCard {
     [void]$col.Children.Add($srow)
 
     $hint = New-Object System.Windows.Controls.TextBlock
-    $hint.Text = 'left keeps quality    |    right ticks more of the nine options'
+    $hint.Text = 'left keeps quality    |    right selects more of the nine options'
     $hint.FontSize = 11.5
     $hint.Foreground = Br 'ink3'
     $hint.Opacity = 0.8
@@ -6067,7 +6062,7 @@ function New-AppsPanel {
     $h.Foreground = Br 'ink'
     [void]$hs.Children.Add($h)
     $d = New-Object System.Windows.Controls.TextBlock
-    $d.Text = 'Tick the apps you want. Winget downloads them when you press Install selected. The search box filters by app, group or package ID and keeps your ticks. AI apps may need an account, model file or API key. The app itself downloads nothing.'
+    $d.Text = 'Select the apps you want. Winget downloads them when you press Install selected. The search box filters by app, group or package ID and keeps your selection. AI apps may need an account, model file or API key. The app itself downloads nothing.'
     $d.FontSize = 13
     $d.Foreground = Br 'ink3'
     $d.TextWrapping = 'Wrap'
@@ -6093,7 +6088,7 @@ function New-AppsPanel {
     $install.Add_Click({ Install-SelectedApps })
     [void]$row.Children.Add($install)
     $clear = New-Object System.Windows.Controls.Button
-    $clear.Content = 'Clear ticks'
+    $clear.Content = 'Clear selection'
     $clear.Style = $window.FindResource('Flat')
     $clear.Margin = [System.Windows.Thickness]::new(0, 0, 12, 0)
     $clear.Add_Click({
@@ -6263,127 +6258,6 @@ function Show-Apps {
     $script:ListBuilding = $true
     Complete-ListBuild
 }
-
-# ---------------------------------------------------------------- live hardware graph
-
-function Start-UsageGraph {
-    if ($script:UsageTimer) { return }
-    if (-not $window.FindName('UsageCanvas')) { return }
-    $script:UsageHistory = @{
-        Cpu = New-Object System.Collections.ArrayList
-        Gpu = New-Object System.Collections.ArrayList
-        Ram = New-Object System.Collections.ArrayList
-    }
-    $script:UsageLines = @{
-        Cpu = $window.FindName('CpuLine')
-        Gpu = $window.FindName('GpuLine')
-        Ram = $window.FindName('RamLine')
-    }
-    $script:UsageLabels = @{
-        Cpu = $window.FindName('CpuNow')
-        Gpu = $window.FindName('GpuNow')
-        Ram = $window.FindName('RamNow')
-    }
-    $script:UsageCpuCounter = $null
-    $script:UsageRamCounter = $null
-    $script:UsageTotalMb = 0
-    $script:UsageGpuValue = $null
-    $script:UsageGpuAt = [datetime]::MinValue
-    try { $script:UsageCpuCounter = New-Object System.Diagnostics.PerformanceCounter('Processor', '% Processor Time', '_Total'); [void]$script:UsageCpuCounter.NextValue() } catch { $script:UsageCpuCounter = $null }
-    try { $script:UsageRamCounter = New-Object System.Diagnostics.PerformanceCounter('Memory', 'Available MBytes'); [void]$script:UsageRamCounter.NextValue() } catch { $script:UsageRamCounter = $null }
-    try {
-        $os = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop
-        $script:UsageTotalMb = [math]::Round([double]$os.TotalVisibleMemorySize / 1024, 0)
-    } catch { }
-    $script:UsageTimer = New-Object System.Windows.Threading.DispatcherTimer
-    $script:UsageTimer.Interval = [TimeSpan]::FromSeconds(1)
-    $script:UsageTimer.Add_Tick({ Update-UsageSample })
-    $script:UsageTimer.Start()
-    Update-UsageSample
-}
-
-function Get-UsageGpu {
-    $now = Get-Date
-    if ($script:UsageGpuAt -and $now -lt $script:UsageGpuAt) { return $script:UsageGpuValue }
-    $v = $null
-    try {
-        $set = @(Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine -ErrorAction Stop | Where-Object { $_.Name -like '*engtype_3D*' })
-        if ($set.Count -gt 0) {
-            $sum = ($set | Measure-Object -Property UtilizationPercentage -Sum).Sum
-            if ($null -ne $sum) { $v = [math]::Min(100.0, [math]::Max(0.0, [double]$sum)) }
-        }
-    } catch { }
-    if ($null -eq $v) {
-        try {
-            $txt = & nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits 2>$null
-            if ($LASTEXITCODE -eq 0 -and "$txt".Trim() -match '^\d+(\.\d+)?$') { $v = [math]::Min(100.0, [double]("$txt".Trim())) }
-        } catch { }
-    }
-    $script:UsageGpuValue = $v
-    $script:UsageGpuAt = $now.AddSeconds(2)
-    return $v
-}
-
-function Add-UsageHistory {
-    param([string]$Key, $Value)
-    $h = $script:UsageHistory[$Key]
-    if ($null -eq $h) { return }
-    if ($h.Count -ge 40) { $h.RemoveAt(0) }
-    [void]$h.Add($Value)
-    $line = $script:UsageLines[$Key]
-    if ($null -eq $line) { return }
-    $pc = New-Object System.Windows.Media.PointCollection
-    for ($i = 0; $i -lt $h.Count; $i++) {
-        $value = $h[$i]
-        if ($null -eq $value) { continue }
-        $x = if ($h.Count -gt 1) { $i * (232.0 / ($h.Count - 1)) } else { 0 }
-        $y = 31.0 - ([math]::Min(100.0, [math]::Max(0.0, [double]$value)) / 100.0 * 28.0)
-        [void]$pc.Add([System.Windows.Point]::new($x, $y))
-    }
-    $line.Points = $pc
-}
-
-function Update-UsageSample {
-    if (-not $script:UsageHistory) { return }
-    if ($window.WindowState -eq [System.Windows.WindowState]::Minimized) { return }
-
-    $cpu = $null
-    try { if ($script:UsageCpuCounter) { $cpu = [double]$script:UsageCpuCounter.NextValue(); if ($cpu -lt 0) { $cpu = 0 }; if ($cpu -gt 100) { $cpu = 100 } } } catch { $cpu = $null }
-    if ($null -eq $cpu) {
-        try {
-            $p = @(Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor -ErrorAction Stop | Where-Object { $_.Name -eq '_Total' })
-            if ($p.Count -gt 0) { $cpu = [double]$p[0].PercentProcessorTime }
-        } catch { }
-    }
-
-    $ram = $null
-    try {
-        if ($script:UsageRamCounter -and $script:UsageTotalMb -gt 0) {
-            $avail = [double]$script:UsageRamCounter.NextValue()
-            $ram = 100.0 * (1.0 - ($avail / $script:UsageTotalMb))
-            if ($ram -lt 0) { $ram = 0 }
-            if ($ram -gt 100) { $ram = 100 }
-        }
-    } catch { $ram = $null }
-    if ($null -eq $ram) {
-        try {
-            $os = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop
-            if ($os.TotalVisibleMemorySize -gt 0) {
-                $ram = 100.0 * (1.0 - ([double]$os.FreePhysicalMemory / [double]$os.TotalVisibleMemorySize))
-            }
-        } catch { }
-    }
-
-    $gpu = Get-UsageGpu
-    Add-UsageHistory 'Cpu' $cpu
-    Add-UsageHistory 'Gpu' $gpu
-    Add-UsageHistory 'Ram' $ram
-    if ($script:UsageLabels.Cpu) { $script:UsageLabels.Cpu.Text = if ($null -eq $cpu) { '--' } else { "$([int][math]::Round($cpu, 0))%" } }
-    if ($script:UsageLabels.Gpu) { $script:UsageLabels.Gpu.Text = if ($null -eq $gpu) { '--' } else { "$([int][math]::Round($gpu, 0))%" } }
-    if ($script:UsageLabels.Ram) { $script:UsageLabels.Ram.Text = if ($null -eq $ram) { '--' } else { "$([int][math]::Round($ram, 0))%" } }
-}
-
-
 
 # ---------------------------------------------------------------- tuning
 
@@ -6892,6 +6766,39 @@ function Show-Tuning {
 
 # ---------------------------------------------------------------- wiring
 
+function Show-MoreMenu {
+    $m = $window.FindName('MoreMenu')
+    if (-not $m) { return }
+    $top = 210
+    $bar = $window.FindName('ActionBar')
+    $parent = $m.Parent
+    if ($bar -and $bar.IsVisible -and $parent) {
+        $pt = $bar.TranslatePoint([System.Windows.Point]::new(0, $bar.ActualHeight), $parent)
+        $top = [int][Math]::Round($pt.Y + 4)
+    }
+    $m.Margin = [System.Windows.Thickness]::new(0, $top, 28, 0)
+    $m.Visibility = 'Visible'
+    $m.UpdateLayout()
+    if ($parent -and $m.ActualHeight -gt 0) {
+        $maxTop = [Math]::Max(0, $parent.ActualHeight - $m.ActualHeight - 8)
+        if ($top -gt $maxTop) {
+            $top = [int]$maxTop
+            $m.Margin = [System.Windows.Thickness]::new(0, $top, 28, 0)
+        }
+    }
+}
+
+function Hide-MoreMenu {
+    $m = $window.FindName('MoreMenu')
+    if ($m) { $m.Visibility = 'Collapsed' }
+}
+
+function Toggle-MoreMenu {
+    $m = $window.FindName('MoreMenu')
+    if (-not $m) { return }
+    if ($m.Visibility -eq 'Visible') { Hide-MoreMenu } else { Show-MoreMenu }
+}
+
 $script:SearchTimer = New-Object System.Windows.Threading.DispatcherTimer
 $script:SearchTimer.Interval = [TimeSpan]::FromMilliseconds(400)
 $script:SearchTimer.Add_Tick({
@@ -6908,9 +6815,9 @@ function Select-SafeFixes {
         }
     }
     Show-List
-    $script:Status.Text = "Ticked $n safe change(s)."
-    Write-Log "Ticked every base change without an experimental tag ($n newly ticked). Game options stay off."
-    Show-Toast "Ticked $n safe change(s). Review them, then press Apply."
+    $script:Status.Text = "Selected $(Get-CountText $n 'safe change')."
+    Write-Log "Selected every base change without an experimental tag ($n newly selected). Game options stay off."
+    Show-Toast "Selected $(Get-CountText $n 'safe change'). Review them, then press Apply."
 }
 
 function Clear-Ticks {
@@ -6919,15 +6826,15 @@ function Clear-Ticks {
         if (-not $t.OneShot -and $script:State[$t.Id]) { $script:State[$t.Id] = $false; $n++ }
     }
     Show-List
-    $script:Status.Text = 'Ticks cleared.'
-    Write-Log "Cleared $n ticked change(s)."
-    Show-Toast 'Every tick is off. Applied changes stay on until you press Undo.'
+    $script:Status.Text = 'Selection cleared.'
+    Write-Log "Cleared $(Get-CountText $n 'selection')."
+    Show-Toast 'Every selection is off. Applied changes stay on until you restore the defaults.'
 }
 
 function Rescan-State {
     Reset-DetectCache
     Show-List
-    $script:Status.Text = 'Scan done.'
+    $script:Status.Text = Get-ReadyStatusText
     Show-Toast 'Read the current state of this PC again.'
 }
 
@@ -6953,17 +6860,47 @@ $window.FindName('NavRegistry').Add_Click({ Set-Nav 'Registry' })
 $window.FindName('NavMaintenance').Add_Click({ Set-Nav 'Maintenance' })
 $window.FindName('NavTuning').Add_Click({ Set-Nav 'Tuning' })
 
+$window.FindName('ChipAll').Add_Click({ Set-StateFilter 'All' })
+$window.FindName('ChipActive').Add_Click({ Set-StateFilter 'Active' })
+$window.FindName('ChipTicked').Add_Click({ Set-StateFilter 'Selected' })
+$window.FindName('ChipOff').Add_Click({ Set-StateFilter 'Off' })
+
 $script:BtnApply.Add_Click({ Invoke-Apply })
-$script:BtnUndo.Add_Click({ Invoke-Undo })
-$script:BtnScan.Add_Click({ Rescan-State })
+$script:BtnUndo.Add_Click({ Hide-MoreMenu; Invoke-Undo })
+$script:BtnScan.Add_Click({ Hide-MoreMenu; Rescan-State })
 $window.FindName('RestoreChk').Add_Checked({ Save-Settings })
 $window.FindName('RestoreChk').Add_Unchecked({ Save-Settings })
 $script:BtnSafe.Add_Click({ Select-SafeFixes })
 $script:BtnClear.Add_Click({ Clear-Ticks })
-$window.FindName('ThemePanel').Add_Click({ Set-Theme 'Panel' })
-$window.FindName('ThemePaper').Add_Click({ Set-Theme 'Paper' })
-$window.FindName('BtnKeys').Add_Click({ Show-Palette })
+$window.FindName('BtnMore').Add_Click({ Toggle-MoreMenu })
+$window.FindName('BtnThemeToggle').Add_Click({ Hide-MoreMenu; Set-Theme $(if ($script:Theme -eq 'Panel') { 'Paper' } else { 'Panel' }) })
+$window.FindName('BtnLog').Add_Click({ Toggle-LogDrawer })
+$window.FindName('BtnCloseLog').Add_Click({ Close-LogDrawer })
+$window.FindName('BtnCopyLog').Add_Click({
+    try {
+        Set-Clipboard -Value $script:LogBox.Text
+        Show-Toast 'Activity log copied.'
+    } catch { Show-Toast 'Could not copy the log.' 'danger' }
+})
 $window.FindName('BtnOpenLog').Add_Click({ try { Start-Process notepad.exe $script:LogPath } catch { Show-Toast 'Could not open the log file.' 'danger' } })
+$window.FindName('BtnOpenLogMenu').Add_Click({ Hide-MoreMenu; try { Start-Process notepad.exe $script:LogPath } catch { Show-Toast 'Could not open the log file.' 'danger' } })
+$window.FindName('BtnAbout').Add_Click({
+    Hide-MoreMenu
+    $about = "A local build, no version number. $($script:Tweaks.Count) Windows changes and $($script:GameOptions.Count) per game. No telemetry leaves this PC.`r`n`r`nLog: $($script:LogPath)`r`nSettings: $($script:SettingsPath)"
+    [void](Show-AppDialog -Title 'About' -Body $about -OkText 'Close' -Info)
+})
+$window.Add_PreviewMouseDown({
+    param($s, $e)
+    $m = $window.FindName('MoreMenu')
+    if (-not $m -or $m.Visibility -ne 'Visible') { return }
+    $mp = $e.GetPosition($m)
+    $inside = ($mp.X -ge 0 -and $mp.Y -ge 0 -and $mp.X -le $m.ActualWidth -and $mp.Y -le $m.ActualHeight)
+    $b = $window.FindName('BtnMore')
+    $bp = $e.GetPosition($b)
+    $onButton = ($bp.X -ge 0 -and $bp.Y -ge 0 -and $bp.X -le $b.ActualWidth -and $bp.Y -le $b.ActualHeight)
+    if ((-not $inside) -and (-not $onButton)) { Hide-MoreMenu }
+})
+$window.Add_Deactivated({ Hide-MoreMenu })
 $window.FindName('SearchBox').Add_LostKeyboardFocus({
     if (-not $window.FindName('SearchBox').Text) { $script:SearchHint.Visibility = 'Visible' }
 })
@@ -6977,199 +6914,6 @@ function Restore-SavedGameTicks {
     Update-SelectionCounter
 }
 
-function Find-Score {
-    param([string]$Hay, [string]$Needle)
-    if (-not $Needle) { return 1 }
-    $h = $Hay.ToLower()
-    $n = $Needle.ToLower()
-    $i = $h.IndexOf($n)
-    if ($i -ge 0) { return 200 - $i }
-    $j = 0
-    foreach ($ch in $h.ToCharArray()) {
-        if ($j -lt $n.Length -and $ch -eq $n[$j]) { $j++ }
-    }
-    if ($j -eq $n.Length) { return 50 }
-    return -1
-}
-
-function Get-PaletteItems {
-    $list = New-Object System.Collections.ArrayList
-    foreach ($old in $script:RecentItems) { [void]$list.Add($old) }
-
-    foreach ($tab in @('All', 'System', 'Privacy', 'Debloat', 'Apps', 'Network', 'Games', 'Ping', 'Visual', 'Registry', 'Maintenance', 'Tuning')) {
-        $label = if ($tab -eq 'All') { 'Go to all changes' } elseif ($tab -eq 'Ping') { 'Go to ping lab' } elseif ($tab -eq 'Apps') { 'Go to apps' } elseif ($tab -eq 'Tuning') { 'Go to tuning' } else { "Go to $tab" }
-        [void]$list.Add([pscustomobject]@{
-            Label = $label; Hint = 'tab'; Key = ''; Kind = 'tab'; Id = $tab; Cat = $tab
-        })
-    }
-
-    $actions = @(
-        @{ Id = 'apply'; Label = 'Apply the ticked changes'; Key = 'Ctrl+Enter' },
-        @{ Id = 'safe'; Label = 'Select every safe change'; Key = '' },
-        @{ Id = 'clear'; Label = 'Clear every tick'; Key = '' },
-        @{ Id = 'undo'; Label = 'Undo every applied change'; Key = '' },
-        @{ Id = 'rescan'; Label = 'Rescan this PC'; Key = 'F5' },
-        @{ Id = 'theme'; Label = 'Switch between Panel and Paper'; Key = '' },
-        @{ Id = 'log'; Label = 'Open the log file'; Key = '' },
-        @{ Id = 'about'; Label = 'About Jordans PC Optimizer'; Key = '' }
-    )
-    if ($script:Filter -eq 'Apps' -or $script:Filter -eq 'Tuning') {
-        $actions = @($actions | Where-Object { $_.Id -ne 'apply' })
-    }
-    foreach ($action in $actions) {
-        [void]$list.Add([pscustomobject]@{
-            Label = $action.Label; Hint = 'action'; Key = $action.Key; Kind = 'action'; Id = $action.Id; Cat = ''
-        })
-    }
-
-    foreach ($t in $script:Tweaks) {
-        [void]$list.Add([pscustomobject]@{
-            Label = $t.Name
-            Hint = "$($t.Cat) | $($t.Risk.ToLower()) risk"
-            Key = ''
-            Kind = 'tweak'
-            Id = $t.Id
-            Cat = $t.Cat
-        })
-    }
-    return $list
-}
-
-function Update-Palette {
-    param([string]$Query)
-    $window.FindName('PaletteHint').Visibility = if ($Query) { 'Collapsed' } else { 'Visible' }
-    $scored = New-Object System.Collections.ArrayList
-    $order = 0
-    foreach ($item in (Get-PaletteItems)) {
-        $score = Find-Score $item.Label $Query
-        if ($score -ge 0) { [void]$scored.Add([pscustomobject]@{ Item = $item; Score = $score; Order = $order }) }
-        $order++
-    }
-    $rows = @($scored | Sort-Object @{ Expression = { $_.Score }; Descending = $true }, @{ Expression = { $_.Order }; Ascending = $true } | Select-Object -First 60)
-    $lb = $window.FindName('PaletteList')
-    $lb.Items.Clear()
-    foreach ($row in $rows) {
-        $it = $row.Item
-        $p = New-Object System.Windows.Controls.DockPanel
-        if ($it.Key) {
-            $k = New-Object System.Windows.Controls.TextBlock
-            $k.Text = $it.Key
-            $k.FontFamily = New-Object System.Windows.Media.FontFamily $script:FMono
-            $k.FontSize = 11
-            $k.Foreground = Br 'ink3'
-            $k.Margin = [System.Windows.Thickness]::new(12, 0, 0, 0)
-            [System.Windows.Controls.DockPanel]::SetDock($k, 'Right')
-            [void]$p.Children.Add($k)
-        }
-        $h = New-Object System.Windows.Controls.TextBlock
-        $h.Text = $it.Hint
-        $h.FontSize = 11.5
-        $h.Foreground = Br 'ink3'
-        $h.Margin = [System.Windows.Thickness]::new(12, 0, 2, 0)
-        [System.Windows.Controls.DockPanel]::SetDock($h, 'Right')
-        [void]$p.Children.Add($h)
-        $l = New-Object System.Windows.Controls.TextBlock
-        $l.Text = $it.Label
-        $l.FontSize = 13
-        $l.Foreground = Br 'ink'
-        $l.TextTrimming = 'CharacterEllipsis'
-        [void]$p.Children.Add($l)
-        $li = New-Object System.Windows.Controls.ListBoxItem
-        $li.Content = $p
-        $li.Tag = $it
-        [System.Windows.Automation.AutomationProperties]::SetName($li, ("{0}, {1}" -f $it.Label, $it.Hint))
-        $li.Add_MouseLeftButtonUp({
-            param($sel, $ev)
-            $window.FindName('PaletteList').SelectedItem = $sel
-            Invoke-PaletteItem
-            $ev.Handled = $true
-        })
-        [void]$lb.Items.Add($li)
-    }
-    if ($lb.Items.Count -gt 0) {
-        $lb.SelectedIndex = 0
-        $lb.ScrollIntoView($lb.SelectedItem)
-    }
-}
-
-function Show-Palette {
-    $window.FindName('Palette').Visibility = 'Visible'
-    $inp = $window.FindName('PaletteInput')
-    $inp.Text = ''
-    Update-Palette ''
-    [void]$inp.Focus()
-    [System.Windows.Input.Keyboard]::Focus($inp)
-}
-
-function Hide-Palette {
-    $window.FindName('Palette').Visibility = 'Collapsed'
-    [void]$script:SearchBox.Focus()
-}
-
-function Invoke-PaletteItem {
-    $lb = $window.FindName('PaletteList')
-    $li = $lb.SelectedItem
-    if (-not $li) { return }
-    $it = $li.Tag
-    Hide-Palette
-    $script:RecentItems = @($it) + @($script:RecentItems | Where-Object { $_.Label -ne $it.Label }) | Select-Object -First 6
-    switch ($it.Kind) {
-        'tab' {
-            Set-Nav $it.Id
-        }
-        'action' {
-            switch ($it.Id) {
-                'apply' { Invoke-Apply }
-                'safe' { Select-SafeFixes }
-                'clear' { Clear-Ticks }
-                'undo' { Invoke-Undo }
-                'rescan' { Rescan-State }
-                'theme' { Set-Theme $(if ($script:Theme -eq 'Panel') { 'Paper' } else { 'Panel' }) }
-                'log' { Start-Process notepad.exe $script:LogPath }
-                'about' {
-                    $about = "A local build, no version number. $($script:Tweaks.Count) Windows changes and $($script:GameOptions.Count) per game. No telemetry leaves this PC.`r`n`r`nLog: $($script:LogPath)`r`nSettings: $($script:SettingsPath)"
-                    [void](Show-AppDialog -Title 'About' -Body $about -OkText 'Close' -Info)
-                }
-            }
-        }
-        'tweak' {
-            $script:SuppressSearch = $true
-            $script:SearchBox.Text = ''
-            $script:Search = ''
-            $script:SuppressSearch = $false
-            $script:SearchHint.Visibility = 'Visible'
-            Set-Nav $it.Cat
-            if ($script:ListBuilding) { [void](Invoke-ListChunk -Max 100000) }
-            $c = $script:CardIndex[$it.Id]
-            if ($c) {
-                $c.BringIntoView()
-                Flash-Card $c
-            }
-        }
-    }
-}
-
-$window.FindName('PaletteInput').Add_TextChanged({ param($s, $e) Update-Palette $s.Text })
-$window.FindName('PaletteInput').Add_PreviewKeyDown({
-    param($s, $e)
-    $lb = $window.FindName('PaletteList')
-    if ($e.Key -eq [System.Windows.Input.Key]::Down) {
-        if ($lb.SelectedIndex -lt ($lb.Items.Count - 1)) { $lb.SelectedIndex++ }
-        $lb.ScrollIntoView($lb.SelectedItem)
-        $e.Handled = $true
-    } elseif ($e.Key -eq [System.Windows.Input.Key]::Up) {
-        if ($lb.SelectedIndex -gt 0) { $lb.SelectedIndex-- }
-        $lb.ScrollIntoView($lb.SelectedItem)
-        $e.Handled = $true
-    } elseif ($e.Key -eq [System.Windows.Input.Key]::Return -or $e.Key -eq [System.Windows.Input.Key]::Enter) {
-        Invoke-PaletteItem
-        $e.Handled = $true
-    } elseif ($e.Key -eq [System.Windows.Input.Key]::Escape) {
-        Hide-Palette
-        $e.Handled = $true
-    }
-})
-
 $window.Add_PreviewKeyDown({
     param($s, $e)
     $mods = [System.Windows.Input.Keyboard]::Modifiers
@@ -7182,13 +6926,14 @@ $window.Add_PreviewKeyDown({
         return
     }
     if ($e.Key -eq 'K' -and ($mods -band [System.Windows.Input.ModifierKeys]::Control)) {
-        if ($window.FindName('Palette').Visibility -ne 'Visible') { Show-Palette }
+        [void]$script:SearchBox.Focus()
+        $script:SearchBox.SelectAll()
         $e.Handled = $true
-    } elseif ($e.Key -eq 'Enter' -and ($mods -band [System.Windows.Input.ModifierKeys]::Control) -and $window.FindName('Palette').Visibility -ne 'Visible') {
+    } elseif ($e.Key -eq 'Enter' -and ($mods -band [System.Windows.Input.ModifierKeys]::Control)) {
         Invoke-Apply
         $e.Handled = $true
     } elseif ($e.Key -eq 'Escape') {
-        if ($window.FindName('Palette').Visibility -eq 'Visible') { Hide-Palette; $e.Handled = $true }
+        if ($window.FindName('MoreMenu').Visibility -eq 'Visible') { Hide-MoreMenu; $e.Handled = $true }
         elseif ($window.FindName('Overlay').Visibility -eq 'Visible') {
             $script:DialogAnswer = $false
             if ($script:DialogFrame) { $script:DialogFrame.Continue = $false }
@@ -7204,7 +6949,6 @@ $window.Add_PreviewKeyDown({
 })
 
 $window.Add_Closing({
-    if ($script:UsageTimer) { $script:UsageTimer.Stop() }
     try { Reset-GpuTuning -Quiet } catch { }
     Save-Settings
     $script:Closing = $true
@@ -7224,7 +6968,6 @@ if ($SmokeTest -or $SliderTest) {
     $window.Add_ContentRendered({
         if ($script:GamesLoaded) { return }
         $script:GamesLoaded = $true
-        if (-not $script:UsageTimer) { Start-UsageGraph }
         if (-not $script:ListBuilt) {
             $script:ListBuilt = $true
             $script:Status.Text = 'Reading this PC...'
@@ -7360,14 +7103,14 @@ if ($SmokeTest) {
     foreach ($f in 'System', 'Privacy', 'Debloat', 'Apps', 'Network', 'Ping', 'Visual', 'Registry', 'Maintenance', 'Tuning', 'Games') { Set-Nav $f }
     Set-Nav 'All'
     $appliedCount = @($script:Active | Where-Object { $script:Applied[$_.Id] }).Count
-    Show-Palette
-    Update-Palette 'dns'
-    $palCount = $window.FindName('PaletteList').Items.Count
-    Update-Palette 'Go to ping lab'
-    Invoke-PaletteItem
-    $palNav = $script:Filter
+    Show-MoreMenu
+    $menuOpen = $window.FindName('MoreMenu').Visibility
+    Hide-MoreMenu
+    Set-StateFilter 'Active'
+    $activeCards = $script:ListPanel.Children.Count
+    Set-StateFilter 'All'
     Set-Nav 'All'
-    Write-Host ("SMOKE OK: {0} cards, {1} applied, {2} log lines, palette {3}, palette run {4}." -f $script:ListPanel.Children.Count, $appliedCount, ($script:LogBox.Text -split "`n").Count, $palCount, $palNav)
+    Write-Host ("SMOKE OK: {0} cards, {1} applied, {2} log lines, more menu {3}, active view {4}." -f $script:ListPanel.Children.Count, $appliedCount, ($script:LogBox.Text -split "`n").Count, $menuOpen, $activeCards)
     $window.Close()
     $global:LASTEXITCODE = 0
     if ($script:InMemory) { return }

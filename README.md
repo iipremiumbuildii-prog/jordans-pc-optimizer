@@ -1,9 +1,10 @@
-# Jordans PC Optimizer
+# Jordan's PC Optimizer
 
-A Windows tweak, app installer, GPU tuning and network panel in one PowerShell file. A WinUI-style
-dark or light surface, a warm amber accent, real numbers, and a live CPU/GPU/RAM graph in the
-header. Every Windows change is a checkbox with a consequence written next to it, and a tag when it
-can misbehave on some PCs.
+A Windows tweak, app installer, GPU tuning and network panel in one PowerShell file. A neutral
+dark or light surface with one blue accent. The 163 Windows changes are dense rows: a title and a
+one-line effect, with a caution mark when a change can misbehave on some PCs. State and selection
+are separate: a change that is already on shows a green **Active** label, and only pending changes
+carry a checkbox.
 
 For a Mac, use the separate [macOS tool](#macos). The Windows app does not run on macOS.
 For Linux, use the separate [Linux tool](#linux). The Windows app does not run on Linux.
@@ -128,7 +129,7 @@ already opened PowerShell as administrator, the terminal stays busy until you cl
 To load a newer version, close the app first. If the app is already open, the line brings that
 window to the front.
 
-The saved state (theme, window position, ticks and the game list) goes to
+The saved state (theme, window position, selections and the game list) goes to
 `%LOCALAPPDATA%\JordansPCOptimizer`, so the next run remembers it. Remove that folder to forget
 everything. No other file is left behind.
 
@@ -161,7 +162,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 The installer opens the app when it finishes. After that, `jpo` opens it again from any terminal.
 Both return your terminal at once. Windows shows the administrator prompt, then the app window. The
 window opens first and fills the list in place over a few seconds, so you can use it while the
-cards arrive. `jpo -NoElevate` opens it without the prompt, for looking only.
+rows fill in. `jpo -NoElevate` opens it without the prompt, for looking only.
 
 If Windows Script Host is turned off on a managed PC, run `Start Jordans PC Optimizer.cmd` in the
 installed folder instead.
@@ -180,22 +181,21 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall
 ## Using it
 
 1. The app reads the PC and marks each change **Active** when it is already on.
-2. Tick what you want, or press **Select safe**. That button ticks every change without an
-   experimental tag. Game options stay off. **Clear ticks** turns every tick off again without
-   touching changes that are already applied.
-3. Press **Apply N changes**. A panel asks once. **Restore point before a batch** is on by default,
-   so Windows saves a rollback point first.
-4. Press **Undo** to put Windows defaults back. It restores defaults, not your old custom values.
+2. Select what you want, or press **Select safe**. That button selects every change without an
+   experimental tag. Game options stay off. **Clear selection** turns every selection off again
+   without touching changes that are already applied.
+3. Press **Apply N changes**. The panel lists them once. **Restore point** is on by default, so
+   Windows tries to save a rollback point first. The status bar says if none was made.
+4. Open **More** > **Restore Windows defaults** to put Windows defaults back. It restores defaults,
+   not your old custom values.
 
-Search filters the change lists. The Ping lab stays on its tab, and the Games tab shows the games.
-Ctrl+K opens the command palette: type a few letters, arrow to a result, Enter to run it or jump to
-it. Ctrl+Enter applies the ticked changes. F5 rescans. Esc clears the search or closes a layer.
-The header graph is read-only. The Apps and Tuning tabs have their own buttons; the Windows Apply
-bar is hidden there.
+Search filters the change lists; Ctrl+K moves to the search field. The chips above the list show
+**All**, **Active**, **Selected** or **Off**. Ctrl+Enter applies. F5 rescans. Esc clears the search
+or closes a layer. The Activity drawer stays closed until you apply something; **Activity** in the
+status bar opens it, and it has Copy and Open file. The Apps and Tuning tabs have their own
+buttons; the Windows Apply bar is hidden there.
 
 ## Tabs
-
-The header shows a live CPU, GPU and RAM graph. It updates once a second while the window is open.
 
 | Tab | What is in it |
 |---|---|
@@ -203,16 +203,16 @@ The header shows a live CPU, GPU and RAM graph. It updates once a second while t
 | System | power plan, Game DVR, Game Mode, hiberfil, Fast Startup, MMCSS game task, mouse acceleration, GPU scheduling |
 | Privacy | telemetry, ad ID, Start suggestions, location, Copilot, Recall, lock screen ads, Defender samples, reporting tasks |
 | Debloat | remove installed Store apps, 62 settings from Win11Debloat and WinUtil: ads, AI, taskbar, Explorer, appearance, updates, Edge, Brave, Razer and Logitech, one-way removals |
-| Apps | 109 common apps in nine groups, including an AI section. Tick apps, then **Install selected**; winget downloads them. |
+| Apps | 109 common apps in nine groups, including an AI section. Select apps, then **Install selected**; winget downloads them. |
 | Network | Cloudflare DNS and DoH, QoS reserve, TCP tuning, LLMNR, Teredo, low-latency NIC, IP renew, full reset |
 | Games | one page per installed game, with real cover art, a speed slider and 9 Windows options |
-| Ping lab | six targets, ten pings, jitter and loss, sparkline per target, DNS race, MTU find and apply, trace route |
+| Ping lab | six targets, ten pings, jitter and loss, sparkline per target, DNS race, MTU find and apply, trace route, plus four related network and CPU changes |
 | Visual | instant right-click menus and previews, animations off, file lists, extensions, classic menu, key repeat |
 | Registry | shutdown wait, app timeouts, NTFS last access and 8.3 names, long paths, icon cache, MPO, timer requests |
 | Maintenance | flush DNS, temp files, recycle bin, standby purge, shader caches, dumps, SSD trim, restore point |
 | Tuning | NVIDIA clock lock, a temperature/clock curve, automatic Quiet, Balanced and Performance curves, and a power limit when the driver reports it. |
 
-163 Windows changes. With 15 games found that is 298 tick boxes. The Debloat tab also lists every installed app from the Win11Debloat and WinUtil removal lists. The Apps tab adds 109 app choices; they are not Windows changes.
+163 Windows changes, including the four on the Ping lab tab. The Debloat tab also lists every installed app from the Win11Debloat and WinUtil removal lists. The Apps tab adds 109 app choices; they are not Windows changes.
 
 ## Games
 
@@ -224,7 +224,7 @@ press anything. **Rescan games** does a full scan of every source, for a game in
 else or after you remove one. Each game shows its Steam cover from the library cache. When only a wide header or a small icon exists, the
 card fits it without stretching it. When there is no art, the card shows the first letter.
 
-The **speed level** slider ticks options as it moves. Labels: off, light, balanced, fast, max. The
+The **speed level** slider selects options as it moves. Labels: off, light, balanced, fast, max. The
 nine options, lightest first:
 
 1. Ignore display scaling (25)
@@ -239,22 +239,15 @@ nine options, lightest first:
 
 These are Windows settings. The graphics options inside a game are not touched.
 
-## Live hardware graph
-
-The top header shows CPU, GPU and RAM use as three lines, with the current percent for each. CPU and
-RAM come from Windows performance counters. GPU comes from the Windows GPU engine counters, or from
-`nvidia-smi` when the driver provides it. The graph keeps the last 40 samples and pauses when the
-window is minimized. It reads only; it changes nothing.
-
 ## Apps
 
-The Apps tab has 109 common apps in nine groups. Tick the apps you want and press **Install selected**.
+The Apps tab has 109 common apps in nine groups. Select the apps you want and press **Install selected**.
 The app asks once, then runs `winget install` for each package. Winget downloads the app from its
 normal source. Some apps take several minutes, and a few may ask for a restart. The app does not
 bundle, mirror or download installers itself, and it does not uninstall anything.
 
 AI apps install the app only. Some need an account, a model file or an API key before they work.
-Use the search box at the top to filter by app, group or package ID. Ticks stay when you filter.
+Use the search box above the list to filter by app, group or package ID. Your selection stays when you filter.
 
 `winget` is part of App Installer on Windows 10 and 11. If it is missing, the tab says so. Install
 App Installer from Microsoft Store, then reopen the tab. The app does not install winget for you.
@@ -299,9 +292,9 @@ damage hardware. Use small steps and watch the temperature. The app asks before 
 ## Debloat
 
 One panel lists every app that is installed on this PC and appears in the Win11Debloat or WinUtil
-removal lists, plus four extra IDs (Edge, two PC Manager aliases and one device entry), 165 in total. Tick apps and press **Remove**. The app asks once, then
+removal lists, plus four extra IDs (Edge, two PC Manager aliases and one device entry), 165 in total. Select apps and press **Remove**. The app asks once, then
 removes each app for your user and for new users. Removal is permanent and cannot be undone
-offline. **Tick safe apps** selects the ones both tools mark as safe. The Store can install an app
+offline. **Select safe apps** selects the ones both tools mark as safe. The Store can install an app
 again, but that needs a download.
 
 The rest of the tab is 62 grouped settings taken from both tools:
@@ -325,14 +318,14 @@ The rest of the tab is 62 grouped settings taken from both tools:
 - Vendor apps: Edge debloat, Brave debloat, the Razer block, the Logitech Download Assistant block.
 - Big removals: Edge and OneDrive, one-way, with a note about what stops working.
 
-Most cards detect and undo like every other setting. The one-way cards say **Run now** and cannot
-be undone offline.
+Most changes detect and restore like every other setting. The one-way changes say **Run now** and
+cannot be undone offline.
 
 ### Coverage audit
 
 Checked on 11 December 2026 against Win11Debloat 2026.12.09 (105 features, 160 app IDs) and the
 WinUtil configuration (69 tweaks, 33 features, 34 app entries). The two tables below name every
-source item that is not a Debloat card.
+source item that is not a Debloat change.
 
 **Covered by another tab.** These source items are in the app but not on the Debloat tab:
 
@@ -356,7 +349,7 @@ source item that is not a Debloat card.
 
 | Source item | Why not |
 |---|---|
-| Search box, search icon, search icon and label; combine always and when full; multi-monitor combine always and when full; multi-monitor taskbar modes; Start All Apps category, grid and list; Explorer start at Home, Downloads or OneDrive; drive letter order; 3, 5 or 20 Alt+Tab tabs; desktop Spotlight on; all folders under This PC | These are the other value of one registry switch that an existing card already owns. A second tick box would fight the first. Undo returns the Windows default. The debloat direction of each set is on the tab: hide search, never combine, hide the All Apps list, start at This PC, hide drive letters, hide browser tabs, Spotlight off. |
+| Search box, search icon, search icon and label; combine always and when full; multi-monitor combine always and when full; multi-monitor taskbar modes; Start All Apps category, grid and list; Explorer start at Home, Downloads or OneDrive; drive letter order; 3, 5 or 20 Alt+Tab tabs; desktop Spotlight on; all folders under This PC | These are the other value of one registry switch that an existing change already owns. A second checkbox would fight the first. Restore Windows defaults returns the Windows default. The debloat direction of each set is on the tab: hide search, never combine, hide the All Apps list, start at This PC, hide drive letters, hide browser tabs, Spotlight off. |
 | Clear Start, Clear Start for all users | Deletes your pinned Start layout. That is personal data loss, not a debloat. |
 | Replace Start, Replace Start for all users | Needs a Start layout XML file that you choose. The app has no file picker. |
 | Store search suggestions (both tools) | Both tools edit the Store database or lock its files with ACLs. A Store update can break it, and it is app data, not a Windows setting. |
@@ -368,9 +361,9 @@ source item that is not a Debloat card.
 | New Outlook on, login blur on | Turns a feature on. The Debloat tab only turns things off. |
 | OOSU10 button, Adobe hosts block | Downloads a file. The app downloads nothing. |
 | Legacy control panels, install feature button | Shortcuts to Windows tools, not settings. |
-| WinUtil install list, winget and Chocolatey entries | The Apps tab has 109 curated winget choices, not WinUtil's full list, and uses no Chocolatey. It is not a Debloat card. |
+| WinUtil install list, winget and Chocolatey entries | The Apps tab has 109 curated winget choices, not WinUtil's full list, and uses no Chocolatey. It is not a Debloat change. |
 
-These tables name every source item that is not a Debloat card. No source feature is missing
+These tables name every source item that is not a Debloat change. No source feature is missing
 without a reason above.
 
 ## Ping lab
@@ -387,38 +380,38 @@ without a reason above.
 
 ## Two themes
 
-**Dark** (the saved name is Panel) is the default: WinUI-style surfaces and an amber accent.
-**Light** (the saved name is Paper) uses the same Fluent shapes on a light surface. Use the
-Dark/Light switch at the bottom of the sidebar. The app reopens to redraw every colour; your ticks
-and window position stay.
+**Dark** (the saved name is Panel) is the default: neutral gray surfaces and a blue accent.
+**Light** (the saved name is Paper) uses the same shapes on a light surface. Use **More** >
+**Switch to light theme**. The app reopens to redraw every color; your selections and window
+position stay.
 
 ## Design notes
 
 - Type: Segoe UI Variable for headings and text, with Segoe UI as the fallback on Windows 10.
   Cascadia Mono or Consolas for numbers, paths and the log.
-- Palette: Fluent surface steps, one amber accent used for the primary action, the selected
-  navigation item and the Active tag. Risk tags use amber for medium and red for high. Nothing is
-  encoded by colour alone; each tag has a word.
-- Depth: 1px borders, rounded cards and a soft shadow on the dialog, command palette and toast.
-- Shape: 8px corners on cards, 4px on buttons, inputs, checkboxes and tags, 10-12px on larger pills.
-- Signature: a NavigationView-style sidebar with icons and counts, an amber "J" tile, and section
-  headers with a count pill.
+- Palette: neutral gray surfaces, one blue accent for Apply and focus. Green means Active, yellow
+  means caution, red means high risk. Nothing is encoded by color alone; each mark has a word.
+- Depth: 1px dividers instead of a card around every row, and one shadow on the menu and dialog.
+- Shape: 4px on buttons, inputs and checkboxes; 6px on dialogs and panels.
+- Layout: compact text-only navigation with counts that are changes, one search field with a Ctrl K
+  hint, state chips above the list, dense rows, and an Activity drawer that stays hidden until you
+  apply something.
 - Motion: only state changes. The app respects the **Reduce motion** setting and skips the toast
   delay when it is on.
 
 ## Safety
 
-- Every setting has Apply and Undo. Undo restores Windows defaults.
-- The Debloat removals are one-way: removed apps, Edge, OneDrive and Windows AI cannot be put back offline. The app asks first and says so in the card.
+- Every setting has Apply and a restore step. **Restore Windows defaults** puts the Windows default back, not your old custom value.
+- The Debloat removals are one-way: removed apps, Edge, OneDrive and Windows AI cannot be put back offline. The app asks first and says so in the row.
 - A restore point before a batch is on by default. If System Restore is off, the log says the point
   was skipped.
 - Select safe skips every experimental item and every game option.
-- Clear ticks only clears ticks. Applied changes stay on until Undo.
+- Clear selection changes only the checkboxes. Applied changes stay on until you restore the defaults.
 - Only named, harmless services are touched. Defender, audio, network and Xbox sign-in are not
   changed by any bulk button.
 - GPU tuning is NVIDIA-only, asks first, and resets on Stop or when the app closes. It does not
   change voltage or fans. Overclocking is at your own risk.
-- The Apps tab downloads only the apps you tick, through winget. The app itself downloads nothing.
+- The Apps tab downloads only the apps you select, through winget. The app itself downloads nothing.
 - No telemetry. The log is a plain text file in `logs`.
 
 ## What it does not do
@@ -440,7 +433,7 @@ coverage audit gives the reason for each.
 
 ```
 powershell -ExecutionPolicy Bypass -File PcOptimizer.ps1 -SelfTest                 # tweak table and XAML
-powershell -ExecutionPolicy Bypass -File PcOptimizer.ps1 -SmokeTest               # builds every tab plus the palette
+powershell -ExecutionPolicy Bypass -File PcOptimizer.ps1 -SmokeTest               # builds every tab, the menu and the state filter
 powershell -ExecutionPolicy Bypass -File PcOptimizer.ps1 -NoElevate -SliderTest   # moves a game slider and checks the boxes
 powershell -ExecutionPolicy Bypass -File PcOptimizer.ps1 -NoElevate -SearchTest   # search narrows and empties correctly
 powershell -ExecutionPolicy Bypass -File PcOptimizer.ps1 -FeatureTest             # app catalog and NVIDIA read

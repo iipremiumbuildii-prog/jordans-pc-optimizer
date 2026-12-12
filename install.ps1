@@ -1,5 +1,5 @@
 <#
-    Installs Jordans PC Optimizer for the current user and adds the "jpo" command.
+    Installs Jordan's PC Optimizer for the current user and adds the "jpo" command.
 
     Keep PcOptimizer.ps1 in the same folder as this file, then run:
         powershell -ExecutionPolicy Bypass -File .\install.ps1
@@ -24,10 +24,10 @@ param([switch]$Uninstall)
     $oldShim = Join-Path $shimDir 'jpo.cmd'
 
     if ($Uninstall) {
-        $open = @(Get-Process -Name powershell -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -eq 'Jordans PC Optimizer' })
+        $open = @(Get-Process -Name powershell -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -eq "Jordan's PC Optimizer" })
         if ($open.Count -gt 0) {
             Write-Host ''
-            Write-Host 'Jordans PC Optimizer is open. Close its window, then run this again with -Uninstall.'
+            Write-Host "Jordan's PC Optimizer is open. Close its window, then run this again with -Uninstall."
             Write-Host ''
             return
         }
@@ -55,7 +55,7 @@ param([switch]$Uninstall)
     }
     if (-not $app) {
         Write-Host ''
-        Write-Host 'This installer copies Jordans PC Optimizer from its own folder.'
+        Write-Host "This installer copies Jordan's PC Optimizer from its own folder."
         Write-Host 'Put PcOptimizer.ps1 in the same folder as install.ps1, then run this command again.'
         Write-Host ''
         return
@@ -82,7 +82,7 @@ param([switch]$Uninstall)
 
         $launcher = @'
 @echo off
-title Jordans PC Optimizer
+title Jordan's PC Optimizer
 cd /d "%~dp0"
 powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "%~dp0PcOptimizer.ps1"
 if errorlevel 1 pause
@@ -98,7 +98,7 @@ if errorlevel 1 pause
 
         $vbsApp = Join-Path $installDir 'PcOptimizer.ps1'
         $body = @"
-' jpo - starts Jordans PC Optimizer hidden and detached, so the terminal returns at once.
+' jpo - starts Jordan's PC Optimizer hidden and detached, so the terminal returns at once.
 Set shell = CreateObject("WScript.Shell")
 app = "$vbsApp"
 cmd = "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File """ & app & """"
@@ -118,9 +118,9 @@ shell.Run cmd, 0, False
     }
 
     $onPath = ($env:PATH -split ';' | Where-Object { $_.TrimEnd('\') -ieq $shimDir.TrimEnd('\') }).Count -gt 0
-    $openWindow = Get-Process -Name powershell -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -eq 'Jordans PC Optimizer' } | Select-Object -First 1
+    $openWindow = Get-Process -Name powershell -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -eq "Jordan's PC Optimizer" } | Select-Object -First 1
     Write-Host ''
-    Write-Host 'Jordans PC Optimizer is installed for this user.'
+    Write-Host "Jordan's PC Optimizer is installed for this user."
     Write-Host "  App:     $installDir\PcOptimizer.ps1"
     Write-Host "  Command: $shim"
     Write-Host ''
