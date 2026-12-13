@@ -40,8 +40,8 @@ Apps tab. The Apps tab runs `winget`, and winget downloads the apps you pick. Th
 downloads no installer. The Tuning tab reads the NVIDIA driver with `nvidia-smi`; it does not
 install anything.
 
-Every file in this project downloads nothing by itself. The one command below fetches the app
-text only when you type it, and runs it in memory.
+The app and the local installer download nothing. Only the web install line further down downloads,
+and only when you type it.
 
 Run it from a folder with no install and no network:
 
@@ -56,8 +56,9 @@ one folder and run:
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-The installer copies the files in that folder. It downloads nothing. To remove the command and
-the copy, run the same `install.ps1 -Uninstall` from that folder.
+From that folder, the installer copies the local files. Run from the web, it downloads the app
+and the README once. To remove the command and the copy, run the same `install.ps1 -Uninstall`
+from that folder.
 
 ### Give it to someone else
 
@@ -396,7 +397,7 @@ source item that is not a Debloat change.
 | New Outlook on, login blur on | Turns a feature on. The Debloat tab only turns things off. |
 | OOSU10 button, Adobe hosts block | Downloads a file. The app downloads nothing. |
 | Legacy control panels, install feature button | Shortcuts to Windows tools, not settings. |
-| WinUtil install list, winget and Chocolatey entries | The Apps tab has 141 curated winget choices, not WinUtil's full list, and uses no Chocolatey. It is not a Debloat change. |
+| WinUtil install list, winget and Chocolatey entries | The Apps tab has 148 curated winget choices, not WinUtil's full list, and uses no Chocolatey. It is not a Debloat change. |
 
 These tables name every source item that is not a Debloat change. No source feature is missing
 without a reason above.

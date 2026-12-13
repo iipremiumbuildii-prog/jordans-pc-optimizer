@@ -97,7 +97,17 @@ param([switch]$Uninstall)
         if ($readme) {
             Copy-Item -LiteralPath $readme -Destination (Join-Path $installDir 'README.md') -Force
         } else {
-            Set-Content -LiteralPath (Join-Path $installDir 'README.md') -Value 'See https://github.com/iipremiumbuildii-prog/jordans-pc-optimizer for the README.' -Encoding ASCII
+            $readmeSrc = Join-Path $env:TEMP 'JordansPCOptimizerInstall\README.md'
+            $gotReadme = $false
+            try {
+                Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/iipremiumbuildii-prog/jordans-pc-optimizer/main/README.md' -OutFile $readmeSrc -UseBasicParsing -ErrorAction Stop
+                $gotReadme = Test-Path -LiteralPath $readmeSrc
+            } catch { $gotReadme = $false }
+            if ($gotReadme) {
+                Copy-Item -LiteralPath $readmeSrc -Destination (Join-Path $installDir 'README.md') -Force
+            } else {
+                Set-Content -LiteralPath (Join-Path $installDir 'README.md') -Value 'See https://github.com/iipremiumbuildii-prog/jordans-pc-optimizer for the README.' -Encoding ASCII
+            }
         }
 
         $installerCopy = Join-Path $installDir 'install.ps1'
