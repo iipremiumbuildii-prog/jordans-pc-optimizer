@@ -59,6 +59,24 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 The installer copies the files in that folder. It downloads nothing. To remove the command and
 the copy, run the same `install.ps1 -Uninstall` from that folder.
 
+### Give it to someone else
+
+Send this one line. They need Windows 10 or 11 and an internet connection. The line downloads the
+app, installs it for the current user, adds the `jpo` command, and opens the app.
+
+```
+powershell -ExecutionPolicy Bypass -NoProfile -Command "irm https://raw.githubusercontent.com/iipremiumbuildii-prog/jordans-pc-optimizer/main/install.ps1 | iex"
+```
+
+It writes only to `%LOCALAPPDATA%`. It asks for administrator rights only when the app changes a
+Windows setting that needs them.
+
+To remove it later, run this line on that PC:
+
+```
+powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Programs\JordansPCOptimizer\install.ps1" -Uninstall
+```
+
 ## macOS
 
 The Windows app does not run on macOS. This repository also has a separate command-line tool for

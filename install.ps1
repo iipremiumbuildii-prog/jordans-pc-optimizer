@@ -1,10 +1,14 @@
 <#
     Installs Jordan's PC Optimizer for the current user and adds the "jpo" command.
 
-    Keep PcOptimizer.ps1 in the same folder as this file, then run:
+    From a copy of the project:
         powershell -ExecutionPolicy Bypass -File .\install.ps1
 
-    The installer copies the files in this folder. It downloads nothing.
+    From the internet, with no folder:
+        powershell -ExecutionPolicy Bypass -NoProfile -Command "irm https://raw.githubusercontent.com/iipremiumbuildii-prog/jordans-pc-optimizer/main/install.ps1 | iex"
+
+    From a folder it copies the local files. From the web it downloads
+    PcOptimizer.ps1 once, then installs it.
 
     Undo:
         powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall
@@ -54,15 +58,31 @@ param([switch]$Uninstall)
         if (Test-Path -LiteralPath $candidate) { $app = $candidate }
     }
     if (-not $app) {
+        $url = 'https://raw.githubusercontent.com/iipremiumbuildii-prog/jordans-pc-optimizer/main/PcOptimizer.ps1'
+        $tempDir = Join-Path $env:TEMP 'JordansPCOptimizerInstall'
+        $app = Join-Path $tempDir 'PcOptimizer.ps1'
         Write-Host ''
-        Write-Host "This installer copies Jordan's PC Optimizer from its own folder."
-        Write-Host 'Put PcOptimizer.ps1 in the same folder as install.ps1, then run this command again.'
-        Write-Host ''
-        return
+        Write-Host 'Downloading Jordan''s PC Optimizer from GitHub...'
+        try {
+            New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
+            Invoke-WebRequest -Uri $url -OutFile $app -UseBasicParsing -ErrorAction Stop
+        } catch {
+            Write-Host ''
+            Write-Host ('Download failed: ' + $_.Exception.Message)
+            Write-Host 'Check the internet connection, then run the command again.'
+            Write-Host ''
+            return
+        }
+        if (-not (Test-Path -LiteralPath $app) -or (Get-Item -LiteralPath $app).Length -lt 100000) {
+            Write-Host ''
+            Write-Host 'The downloaded file looks wrong. Try the command again.'
+            Write-Host ''
+            return
+        }
     }
 
     $readme = $null
-    if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'README.md')) { $readme = Join-Path $PSScriptRoot 'README.md' }
+    if ($PSScriptRoot -and (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'README.md'))) { $readme = Join-Path $PSScriptRoot 'README.md' }
 
     try {
         $installedApp = Join-Path $installDir 'PcOptimizer.ps1'
@@ -79,6 +99,20 @@ param([switch]$Uninstall)
         } else {
             Set-Content -LiteralPath (Join-Path $installDir 'README.md') -Value 'See https://github.com/iipremiumbuildii-prog/jordans-pc-optimizer for the README.' -Encoding ASCII
         }
+
+        $installerCopy = Join-Path $installDir 'install.ps1'
+        $installerSrc = $null
+        if ($PSScriptRoot) {
+            $candidate = Join-Path $PSScriptRoot 'install.ps1'
+            if (Test-Path -LiteralPath $candidate) { $installerSrc = $candidate }
+        }
+        if (-not $installerSrc) {
+            $installerSrc = Join-Path $env:TEMP 'JordansPCOptimizerInstall\install.ps1'
+            try {
+                Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/iipremiumbuildii-prog/jordans-pc-optimizer/main/install.ps1' -OutFile $installerSrc -UseBasicParsing -ErrorAction Stop
+            } catch { $installerSrc = $null }
+        }
+        if ($installerSrc) { Copy-Item -LiteralPath $installerSrc -Destination $installerCopy -Force }
 
         $launcher = @'
 @echo off
