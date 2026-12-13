@@ -3748,7 +3748,7 @@ function Update-PageHeader {
             $word = if ($m -eq 1) { 'app' } else { 'apps' }
             $sub = ('{0} {1} for "{2}".' -f $m, $word, $script:Search)
         } else {
-            $sub = "$n apps in nine groups. Winget installs only what you select."
+            $sub = "$n apps in " + $script:AppGroupOrder.Count + " groups. Winget installs only what you select."
         }
     } elseif ($script:Filter -eq 'Tuning') {
         $sub = 'NVIDIA GPU power and clocks. Everything resets when the app closes.'

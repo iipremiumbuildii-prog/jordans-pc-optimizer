@@ -217,7 +217,7 @@ buttons; the Windows Apply bar is hidden there.
 | System | power plan, Game DVR, Game Mode, hiberfil, Fast Startup, MMCSS game task, mouse acceleration, GPU scheduling, AutoPlay and AutoRun, Remote Assistance, Store updates, Windows Insider and compatibility services |
 | Privacy | telemetry, ad ID, Start suggestions, location, Copilot, Recall, lock screen ads, Defender samples, reporting tasks, clipboard history and sync, app diagnostics |
 | Debloat | remove installed Store apps, 62 settings from Win11Debloat and WinUtil: ads, AI, taskbar, Explorer, appearance, updates, Edge, Brave, Razer and Logitech, one-way removals |
-| Apps | 141 common apps in nine groups, including an AI section. Select apps, then **Install selected**; winget downloads them. |
+| Apps | 148 common apps in ten groups, including an AI section. Select apps, then **Install selected**; winget downloads them. |
 | Network | Cloudflare, Google or Quad9 DNS, Cloudflare DoH, QoS reserve, TCP tuning, LLMNR, Teredo, low-latency NIC, IP renew, full reset |
 | Games | one page per installed game, with real cover art, a speed slider and 9 Windows options |
 | Ping lab | six targets, ten pings, jitter and loss, sparkline per target, DNS race, MTU find and apply, trace route, plus four related network and CPU changes |
@@ -255,7 +255,7 @@ These are Windows settings. The graphics options inside a game are not touched.
 
 ## Apps
 
-The Apps tab has 141 common apps in nine groups. Search by name or group, press **Select essentials**
+The Apps tab has 148 common apps in ten groups. Search by name or group, press **Select essentials**
 for a common set, **Select group** for one group, or **Select shown** for every search result.
 **Hide installed** takes apps Windows already has off the list. Select the apps you want and press
 **Install selected**. The app asks once, then runs `winget install` for each package. Winget downloads the app from its
