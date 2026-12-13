@@ -1,7 +1,7 @@
 # Jordan's PC Optimizer
 
 A Windows tweak, app installer, GPU tuning and network panel in one PowerShell file. A neutral
-dark or light surface with one blue accent. The 193 Windows changes are dense rows: a title and a
+dark or light surface with one blue accent. The 195 Windows changes are dense rows: a title and a
 one-line effect, with a caution mark when a change can misbehave on some PCs. State and selection
 are separate: a change that is already on shows a green **Active** label, and only pending changes
 carry a checkbox.
@@ -15,7 +15,7 @@ carry a checkbox.
   cannot be undone before you press Apply.
 - **It has tools a tweak script does not.** The Ping lab, per-game profiles and the NVIDIA curves
   live beside the Windows changes, in the same window.
-- **It explains every row.** All 193 changes have a one-line effect, a risk label and a note when a
+- **It explains every row.** All 195 changes have a one-line effect, a risk label and a note when a
   PC can misbehave.
 - **It runs no remote script.** One PowerShell file, winget only for the apps you pick.
 
@@ -221,12 +221,12 @@ buttons; the Windows Apply bar is hidden there.
 | Network | Cloudflare, Google or Quad9 DNS, Cloudflare DoH, QoS reserve, TCP tuning, LLMNR, Teredo, low-latency NIC, IP renew, full reset |
 | Games | one page per installed game, with real cover art, a speed slider and 9 Windows options |
 | Ping lab | six targets, ten pings, jitter and loss, sparkline per target, DNS race, MTU find and apply, trace route, plus four related network and CPU changes |
-| Visual | instant right-click menus and previews, animations off, file lists, extensions, classic menu, key repeat, clock seconds, Meet Now, Ink Workspace, touch keyboard, lock screen camera and slide show, start-up sound |
+| Visual | instant right-click menus and previews, animations off, file lists, extensions, classic menu, key repeat, clock seconds, Meet Now, Ink Workspace, touch keyboard, lock screen camera and slide show, start-up sound, accent colour on title bars and taskbar, small taskbar icons |
 | Registry | shutdown wait, app timeouts, NTFS last access and 8.3 names, long paths, icon cache, MPO, timer requests, balloon tips, CD burning, thumbnail cache, page file at shutdown |
 | Maintenance | flush DNS, temp files, recycle bin, standby purge, shader caches, dumps, SSD trim, restore point, SFC scan, drive scan, Delivery Optimization cache, error report queue |
 | Tuning | NVIDIA clock lock, a temperature/clock curve, automatic Quiet, Balanced and Performance curves, and a power limit when the driver reports it. |
 
-193 Windows changes, including the four on the Ping lab tab. The Debloat tab also lists every installed app from the Win11Debloat and WinUtil removal lists. The Apps tab adds 141 app choices; they are not Windows changes.
+195 Windows changes, including the four on the Ping lab tab. The Debloat tab also lists every installed app from the Win11Debloat and WinUtil removal lists. The Apps tab adds 148 app choices; they are not Windows changes.
 
 ## Games
 
@@ -276,6 +276,7 @@ The list:
 - Development: Visual Studio Code, Git, Python 3.12, Node.js LTS, PowerShell 7, Windows Terminal, GitHub Desktop, Docker Desktop, Postman, Insomnia, JetBrains Toolbox, Android Studio, Unity Hub, Sublime Text 4, Neovim, WinMerge, Temurin JDK 21, Go, Rustup, .NET SDK 8.
 - Utilities: 7-Zip, Notepad++, PowerToys, ShareX, Rufus, Bitwarden, WireGuard, qBittorrent, Everything, TreeSize Free, Revo Uninstaller, CrystalDiskInfo, HWiNFO, CPU-Z, FanControl, Ventoy, balenaEtcher, Sysinternals Suite, QuickLook, Flow Launcher, AutoHotkey, WinDirStat.
 - Media: VLC, OBS Studio, GIMP, LibreOffice, Spotify, Krita, Audacity, HandBrake, Blender, Paint.NET, IrfanView, MPC-HC, foobar2000, Jellyfin Media Player, Plex, Shotcut.
+- Look: TranslucentTB, Win11 Toggle Rounded Corners, Lively Wallpaper, Rainmeter, Windhawk, Nilesoft Shell, ModernFlyouts.
 - Productivity: Notion, Obsidian, Todoist, calibre, Zotero, PDF24 Creator.
 - Communication: Discord, Zoom, Slack, Microsoft Teams, Telegram, Signal, Element, Thunderbird.
 - Games: Steam, Epic Games Launcher, EA app, Battle.net, GOG Galaxy, Playnite.

@@ -2398,6 +2398,23 @@ public class MemUtil {
         Write-Log "Cleared $n items from the error report queue."
     }
 
+    # ---------------- more Visual options (look) ----------------
+    New-Tweak -Id 'accent-titlebars-on' -Name 'Use your accent colour on title bars and the taskbar' -Cat 'Visual' -Risk 'Low' -Desc 'Paints open window title bars and the taskbar in the accent colour you picked in Settings.' -Note 'The colour itself comes from Settings, Personalisation, Colours.' -Detect {
+        (Get-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\DWM' 'ColorPrevalence') -eq 1
+    } -Apply {
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\DWM' 'ColorPrevalence' 1
+    } -Undo {
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\DWM' 'ColorPrevalence' 0
+    }
+
+    New-Tweak -Id 'small-taskbar-icons' -Name 'Small taskbar icons' -Cat 'Visual' -Risk 'Low' -Desc 'Shrinks the taskbar buttons and gives the open windows more room on a small screen.' -Note 'Restart Explorer, or sign out, to see the change.' -Detect {
+        (Get-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'TaskbarSi') -eq 0
+    } -Apply {
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'TaskbarSi' 0
+    } -Undo {
+        Set-RegValue 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'TaskbarSi' 1
+    }
+
 )
 
 $script:Active = @($script:Tweaks)
@@ -6264,6 +6281,13 @@ $script:AppCatalog = @(
     [pscustomobject]@{ Group = 'Media'; Name = 'Jellyfin Media Player'; Id = 'Jellyfin.JellyfinMediaPlayer'; Desc = 'Desktop player for a Jellyfin server.' }
     [pscustomobject]@{ Group = 'Media'; Name = 'Plex'; Id = 'Plex.Plex'; Desc = 'Play your media library on this PC.' }
     [pscustomobject]@{ Group = 'Media'; Name = 'Shotcut'; Id = 'Meltytech.Shotcut'; Desc = 'Video editor for cuts, filters and export.' }
+    [pscustomobject]@{ Group = 'Look'; Name = 'TranslucentTB'; Id = 'CharlesMilette.TranslucentTB'; Desc = 'Makes the taskbar clear, blurred or coloured. Small and light in RAM.' }
+    [pscustomobject]@{ Group = 'Look'; Name = 'Win11 Toggle Rounded Corners'; Id = 'rich-ayr.win11-toggle-rounded-corners'; Desc = 'Tray switch for rounded or square window corners.' }
+    [pscustomobject]@{ Group = 'Look'; Name = 'Lively Wallpaper'; Id = 'rocksdanister.LivelyWallpaper'; Desc = 'Animated and video desktop backgrounds, with a pause on battery.' }
+    [pscustomobject]@{ Group = 'Look'; Name = 'Rainmeter'; Id = 'Rainmeter.Rainmeter'; Desc = 'Desktop widgets for clocks, weather, CPU and more. Light on a modern PC.' }
+    [pscustomobject]@{ Group = 'Look'; Name = 'Windhawk'; Id = 'RamenSoftware.Windhawk'; Desc = 'Small mods for Explorer, taskbar and Start. Add one at a time and test each.' }
+    [pscustomobject]@{ Group = 'Look'; Name = 'Nilesoft Shell'; Id = 'Nilesoft.Shell'; Desc = 'Restyles the right-click menu with your own colours and commands.' }
+    [pscustomobject]@{ Group = 'Look'; Name = 'ModernFlyouts'; Id = 'ModernFlyouts.ModernFlyouts'; Desc = 'Modern volume, brightness and media pop-up instead of the old square one.' }
     [pscustomobject]@{ Group = 'Games'; Name = 'Steam'; Id = 'Valve.Steam'; Desc = 'Game store, library and friends list.' }
     [pscustomobject]@{ Group = 'Games'; Name = 'Epic Games Launcher'; Id = 'EpicGames.EpicGamesLauncher'; Desc = 'Epic game store and free game library.' }
     [pscustomobject]@{ Group = 'Games'; Name = 'EA app'; Id = 'ElectronicArts.EADesktop'; Desc = 'EA game store and launcher.' }
@@ -6322,7 +6346,7 @@ $script:AppCatalog = @(
     [pscustomobject]@{ Group = 'Security'; Name = 'Mullvad VPN'; Id = 'MullvadVPN.MullvadVPN'; Desc = 'Privacy VPN with simple accounts and no logs.' }
     [pscustomobject]@{ Group = 'Security'; Name = 'NordVPN'; Id = 'NordSecurity.NordVPN'; Desc = 'VPN client for many countries and devices.' }
 )
-$script:AppGroupOrder = @('AI', 'Browsers', 'Development', 'Utilities', 'Media', 'Productivity', 'Communication', 'Games', 'Security')
+$script:AppGroupOrder = @('AI', 'Browsers', 'Development', 'Utilities', 'Media', 'Look', 'Productivity', 'Communication', 'Games', 'Security')
 $script:AppChecks = New-Object System.Collections.ArrayList
 $script:AppSelected = @{}
 $script:HideInstalledApps = $false
@@ -7607,7 +7631,7 @@ if ($SmokeTest) {
 if ($FeatureTest) {
     $fails = 0
     $apps = @($script:AppCatalog)
-    if ($apps.Count -ne 141) { Write-Host "FAIL: app catalog has $($apps.Count) entries, expected 141"; $fails++ }
+    if ($apps.Count -ne 148) { Write-Host "FAIL: app catalog has $($apps.Count) entries, expected 148"; $fails++ }
     $ids = @{}
     foreach ($app in $apps) {
         foreach ($field in 'Group', 'Name', 'Id', 'Desc') {
