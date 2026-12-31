@@ -2669,6 +2669,72 @@ function Import-Backup {
 
 Import-Backup
 
+# Every change the person runs is kept in applied.json next to settings.json.
+# The app creates it on the first open and reads it on every run. A one-time
+# action that already ran shows a green Done tag and a Run again button, so
+# you can see what you have already done on this PC.
+$script:AppliedPath = Join-Path $script:Root 'applied.json'
+$script:AppliedLog = [ordered]@{}
+
+function Save-AppliedLog {
+    try {
+        $items = @($script:AppliedLog.Values)
+        ([pscustomobject]@{ Items = $items } | ConvertTo-Json -Depth 5) | Set-Content -LiteralPath $script:AppliedPath -Encoding UTF8 -ErrorAction Stop
+    } catch { Write-Log ('Could not save the run history: ' + $_.Exception.Message) 'warn' }
+}
+
+function Import-AppliedLog {
+    $script:AppliedLog = [ordered]@{}
+    try {
+        if (Test-Path -LiteralPath $script:AppliedPath) {
+            $raw = Get-Content -LiteralPath $script:AppliedPath -Raw -ErrorAction Stop
+            if ($raw) {
+                $data = $raw | ConvertFrom-Json
+                $list = if ($data -and $data.PSObject.Properties.Name -contains 'Items') { @($data.Items) } else { @($data) }
+                foreach ($e in $list) {
+                    if (-not $e -or -not $e.Id) { continue }
+                    $script:AppliedLog[[string]$e.Id] = $e
+                }
+            }
+        }
+    } catch { $script:AppliedLog = [ordered]@{} }
+    if (-not (Test-Path -LiteralPath $script:AppliedPath)) { Save-AppliedLog }
+}
+
+function Add-AppliedLog {
+    param($Tweak)
+    if (-not $Tweak -or -not $Tweak.Id) { return }
+    $now = (Get-Date).ToString('yyyy-MM-dd HH:mm')
+    $old = $null
+    if ($script:AppliedLog.Contains($Tweak.Id)) { $old = $script:AppliedLog[$Tweak.Id] }
+    $script:AppliedLog[$Tweak.Id] = [pscustomobject]@{
+        Id = $Tweak.Id
+        Name = $Tweak.Name
+        First = if ($old -and $old.First) { [string]$old.First } else { $now }
+        Last = $now
+        Times = if ($old) { [int]$old.Times + 1 } else { 1 }
+        Done = $true
+    }
+    Save-AppliedLog
+}
+
+function Set-AppliedUndone {
+    param([string]$Id)
+    if (-not $Id -or -not $script:AppliedLog.Contains($Id)) { return }
+    $old = $script:AppliedLog[$Id]
+    $script:AppliedLog[$Id] = [pscustomobject]@{
+        Id = $old.Id
+        Name = $old.Name
+        First = [string]$old.First
+        Last = [string]$old.Last
+        Times = [int]$old.Times
+        Done = $false
+    }
+    Save-AppliedLog
+}
+
+Import-AppliedLog
+
 function Save-Settings {
     if ($ApplyTest) { return }
     try {
@@ -4286,6 +4352,8 @@ function New-Card {
 
     $applied = $false
     if ($t.Detect) { $applied = Get-AppliedState $t }
+    $logged = (-not $t.Detect) -and $script:AppliedLog.Contains($t.Id) -and [bool]$script:AppliedLog[$t.Id].Done
+    if ($logged) { $applied = $true }
     $script:Applied[$t.Id] = $applied
 
     $card = New-Object System.Windows.Controls.Border
@@ -4322,6 +4390,7 @@ function New-Card {
     if ($t.Risk -eq 'Medium') { [void]$head.Children.Add((New-Tag 'Medium risk' 'warn')) }
     if ($t.Risk -eq 'High') { [void]$head.Children.Add((New-Tag 'High risk' 'danger')) }
     if ($t.OneShot) { [void]$head.Children.Add((New-Tag 'Action' 'ink3')) }
+    if ($logged) { [void]$head.Children.Add((New-Tag 'Done' 'ok')) }
 
     if ($t.Note) {
         $warn = New-Object System.Windows.Controls.TextBlock
@@ -4354,14 +4423,15 @@ function New-Card {
     $status.Margin = [System.Windows.Thickness]::new(12, 0, 2, 0)
     [System.Windows.Controls.Grid]::SetColumn($status, 2)
 
-    if ($applied) {
+    if ($applied -and -not $t.OneShot) {
         $status.Text = 'Active'
         $status.Foreground = Br 'ok'
         $status.ToolTip = if ($t.Note) { $t.Note } else { 'This change is on now. Restore Windows defaults puts the default back.' }
         [void]$grid.Children.Add($status)
     } elseif ($t.OneShot) {
         $runBtn = New-Object System.Windows.Controls.Button
-        $runBtn.Content = 'Run now'
+        $runBtn.Content = if ($logged) { 'Run again' } else { 'Run now' }
+        if ($logged) { $runBtn.ToolTip = 'You ran this on ' + $script:AppliedLog[$t.Id].Last + '. Times run: ' + $script:AppliedLog[$t.Id].Times + '.' }
         $runBtn.Style = $window.FindResource('Flat')
         $runBtn.HorizontalAlignment = 'Right'
         $runBtn.Padding = [System.Windows.Thickness]::new(10, 4, 10, 4)
@@ -4383,6 +4453,9 @@ function New-Card {
             Write-Log "RUN  $($tweak.Name)"
             try {
                 & $tweak.Apply $tweak 2>&1 | ForEach-Object { Write-Log "  $_" }
+                Add-AppliedLog $tweak
+                Reset-DetectCache
+                Show-List
                 Write-Log "Done: $($tweak.Name)"
                 Show-Toast "Done: $($tweak.Name)"
             } catch {
@@ -4789,8 +4862,8 @@ function Queue-ListEntry {
 function Prepare-ListState {
     param($Items)
     foreach ($t in @($Items)) {
-        if (-not $t.Detect) { continue }
-        $script:Applied[$t.Id] = Get-AppliedState $t
+        if ($t.Detect) { $script:Applied[$t.Id] = Get-AppliedState $t; continue }
+        $script:Applied[$t.Id] = ($script:AppliedLog.Contains($t.Id) -and [bool]$script:AppliedLog[$t.Id].Done)
     }
 }
 
@@ -5098,6 +5171,7 @@ function Invoke-Apply {
             try {
                 & $t.Apply $t 2>&1 | ForEach-Object { Write-Log "  $_" }
                 $script:State[$t.Id] = $false
+                Add-AppliedLog $t
                 Write-Log "OK     $($t.Name)"
             } catch {
                 Write-Log "ERROR  $($t.Name): $($_.Exception.Message)" 'error'
@@ -5146,6 +5220,7 @@ function Invoke-Undo {
         Write-Log "RESTORE  $($t.Name)"
         try {
             & $t.Undo $t 2>&1 | ForEach-Object { Write-Log "  $_" }
+            Set-AppliedUndone $t.Id
             Write-Log "OK     $($t.Name) restored"
         } catch {
             $fail++
@@ -7686,11 +7761,14 @@ if ($ApplyTest) {
         $testDir = Join-Path ([IO.Path]::GetTempPath()) ('jpo-e2e-' + [guid]::NewGuid().ToString('N'))
         $oldSettings = $script:SettingsPath
         $oldBackup = $script:BackupPath
+        $oldApplied = $script:AppliedPath
         $oldActive = $script:Active
         try {
             New-Item -ItemType Directory -Path $testDir -Force | Out-Null
             $script:SettingsPath = Join-Path $testDir 'settings.json'
             $script:BackupPath = Join-Path $testDir 'backup.json'
+            $script:AppliedPath = Join-Path $testDir 'applied.json'
+            $script:AppliedLog = [ordered]@{}
             $script:Backup = [ordered]@{}
             if (Test-Path -LiteralPath $probe) { Remove-Item -LiteralPath $probe -Recurse -Force -ErrorAction SilentlyContinue }
             $test = New-Tweak -Id 'e2e-value' -Name 'E2E test value' -Cat 'System' -Desc 'Test only. Writes a value in the app test key.' -Reg @(@{ Path = $probe; Name = 'E2E'; Value = 1 })
@@ -7726,6 +7804,15 @@ if ($ApplyTest) {
                 }
             }
 
+            $logThere = Test-Path -LiteralPath $script:AppliedPath
+            if (-not $logThere) {
+                Write-Host 'FAIL: apply did not write applied.json'
+                $fail++
+            } elseif ((Get-Content -LiteralPath $script:AppliedPath -Raw) -notmatch 'e2e-value') {
+                Write-Host 'FAIL: applied.json does not name the test change'
+                $fail++
+            }
+
             Set-RegValue -Path $probe -Name 'E2E' -Value 5 -Kind DWord
             $outside = Get-RegValue $probe 'E2E'
             if ($outside -ne 5) { Write-Host "FAIL: the outside change left '$outside', expected 5"; $fail++ }
@@ -7736,7 +7823,7 @@ if ($ApplyTest) {
             $left = @($script:Backup.Keys).Count
             if ($left -ne 0) { Write-Host "FAIL: $left values stayed in the backup"; $fail++ }
             if (Test-Path -LiteralPath $script:BackupPath) { Write-Host 'FAIL: the backup file stayed'; $fail++ }
-            Write-Host ("APPLY TEST applied={0} saved={1} file={2} outside={3} putback={4} left={5} fails={6}" -f $applied, $saved, $fileThere, $outside, $back, $left, $fail)
+            Write-Host ("APPLY TEST applied={0} saved={1} file={2} outside={3} putback={4} left={5} fails={6} history={7}" -f $applied, $saved, $fileThere, $outside, $back, $left, $fail, $logThere)
         } catch {
             Write-Host ('FAIL: apply test crashed: ' + $_.Exception.Message)
             $fail++
@@ -7746,6 +7833,8 @@ if ($ApplyTest) {
             if (Test-Path -LiteralPath $probe) { Remove-Item -LiteralPath $probe -Recurse -Force -ErrorAction SilentlyContinue }
             $script:SettingsPath = $oldSettings
             $script:BackupPath = $oldBackup
+            $script:AppliedPath = $oldApplied
+            Import-AppliedLog
             $script:Active = $oldActive
             $script:State.Remove('e2e-value')
             $script:Applied.Remove('e2e-value')

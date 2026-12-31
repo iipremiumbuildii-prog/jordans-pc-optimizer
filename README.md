@@ -163,7 +163,8 @@ window to the front.
 
 The saved state (theme, window position, selections and the game list) goes to
 `%LOCALAPPDATA%\JordansPCOptimizer`, so the next run remembers it. Remove that folder to forget
-everything. The app also keeps `backup.json` there when it saves old values, and a plain text log.
+everything. The app also keeps `backup.json` there when it saves old values, `applied.json` with the
+changes you have run, and a plain text log.
 
 The command runs plain text. Read it in the repository before you run it. The app changes Windows
 settings. It comes with no warranty. Use it at your own risk.
@@ -212,7 +213,10 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall
 
 ## Using it
 
-1. The app reads the PC and marks each change **Active** when it is already on.
+1. The app reads the PC and marks each change **Active** when it is already on. The first open
+   creates `applied.json` next to `settings.json`, and the app reads it on every run. Each change
+   you apply or run is added to it. A one-time action you ran before shows a green **Done** tag and
+   a **Run again** button, and it appears under the **Active** chip.
 2. Select what you want, or press **Select safe**. That button selects every change without an
    experimental tag. Game options stay off. **Clear selection** turns every selection off again
    without touching changes that are already applied.
